@@ -285,12 +285,14 @@ Ereignis	Aktion			Lockset danach
 ## Lockgraph
 
 Jedes Lock spiegelt einen Knoten in einem Lockgraphen wieder.
-Bei jedem acquire eines Locks wird eine Kante aufgebaut zu von allen vorherigen Locks im Lockset zu dem neu hinzugefügten.
+Bei jedem acquire eines Locks wird eine Kante aufgebaut von allen vorherigen Locks im Lockset zu dem neu hinzugefügten.
 Bsp.: 
 ```
 lockset {x}
-acquire(y) 			| Lockgraph adds x -> y
+acquire(y) 			    | Lockgraph adds x -> y
 lockset {x, y}
+acquire(z)
+lockset {x, y, z}   | Lockgrapg adds x -> z; y -> z
 ```
 
 
