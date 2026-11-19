@@ -3,7 +3,9 @@
 
 
 ## Einführung
+Diese Seminararbeit zeigt praktische Codebeispiele, mit welchen das CProvers Deadlock Analyse Tool an seine Grenzen gebracht wird. Außerdem wird das Prinzip von Locksets an verschiedenen Beispielen erläutert.
 
+Das verwendete Tool ist aus der CProver ([CMBC](https://github.com/diffblue/cbmc)) Umgebung. Es wird der rebased-deadlock-analysis Branch verwendet.
 
 
 
