@@ -7,14 +7,10 @@ pthread_mutex_t mutex2 = PTHREAD_MUTEX_INITIALIZER;
 
 void* thread1(void* arg) {
     pthread_mutex_lock(&mutex1);
-    printf("Thread 1: Mutex 1 gesperrt\n");
 
     sleep(1);
 
-    printf("Thread 1: Warte auf Mutex 2...\n");
     pthread_mutex_lock(&mutex2);
-
-    printf("Thread 1: Mutex 2 gesperrt\n");
 
     pthread_mutex_unlock(&mutex2);
     pthread_mutex_unlock(&mutex1);
@@ -24,14 +20,10 @@ void* thread1(void* arg) {
 
 void* thread2(void* arg) {
     pthread_mutex_lock(&mutex2);
-    printf("Thread 2: Mutex 2 gesperrt\n");
 
     sleep(1);
 
-    printf("Thread 2: Warte auf Mutex 1...\n");
     pthread_mutex_lock(&mutex1);
-
-    printf("Thread 2: Mutex 1 gesperrt\n");
 
     pthread_mutex_unlock(&mutex1);
     pthread_mutex_unlock(&mutex2);
