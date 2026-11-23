@@ -1,0 +1,28 @@
+10 Minuten Präsentation im DEzember mit anderen studis
+
+Ziel das Konzept der Locksets erklären und auf Beispiele eingehen
+
+Github Reaedme anlegen und Infos zusammenfassen, alle Beispiele 
+Auch wie Setup dokumentiert wurde, alles auch beipsiele
+
+Kleine Setup Anleitung von cbmc erstellen lassen von Chatgpt
+Präsentation kleine Live Demos mit Beispielen und Prinzip von Lockset erklären
+
+
+Lesson Learned => das das Tool nicht mehr weiterentwickelt wurde
+
+
+Sound heißt keine False positiv
+
+Lockset wird lokal gebaut pro Thread
+
+
+im Beispiel ist ein False Negative
+
+man kann aus dem Beispiel ein False Positiv bauen wenn man es komplexer macht
+
+
+Nächste aufgabe: er gibt mir lesematerial zu dem Lockset und ein weiteres Beispiel.
+Dann ziel selber durch Lockset Konstruktion zu arbeiten und mit Beispielen rumspielen. Beispiele bauen wo der Test anschlägt.
+
+
