@@ -1,12 +1,143 @@
-# Seminararbeit - CProvers Deadlock Analyse Tool
+# Seminararbeit - CProvers static Deadlock Analyse Tool
 
 
 
 ## Einführung
 
-Diese Seminararbeit zeigt praktische Codebeispiele, mit welchen das CProvers Deadlock Analyse Tool an seine Grenzen gebracht wird. Außerdem wird das Prinzip von Locksets an verschiedenen Beispielen erläutert.
+Diese Seminararbeit betrachtet das CProvers static Deadlock Analyse Tool. Anhand verschiedener Beispiele wird gezeigt, wie False positives und False negatives auftreten können.
+
+Außerdem wird das Prinzip von Locksets an verschiedenen Beispielen erläutert.
 
 Das verwendete Tool ist aus der CProver ([CMBC](https://github.com/diffblue/cbmc)) Umgebung. Es wird der rebased-deadlock-analysis Branch verwendet.
+
+Das Setup für die Einrichtung des Tools finden Sie am Ende unter [Setup](#setup)
+
+
+
+
+
+## Frage 3 zum Testskript
+
+Hier geht es um folgendes Sample Programm:
+
+```c
+#include <pthread.h>
+
+pthread_mutex_t l1 = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t l2 = PTHREAD_MUTEX_INITIALIZER;
+
+void* thread_l1_l2(void*) {
+    pthread_mutex_lock(&l1); // acquire l1
+    pthread_mutex_lock(&l2); // wants l2 -> potential deadlock here
+    pthread_mutex_unlock(&l2);
+    pthread_mutex_unlock(&l1);
+    return NULL;
+}
+
+void* thread_l1(void*) {
+    pthread_mutex_lock(&l1); // wants l1 -> potential deadlock here
+    pthread_mutex_unlock(&l1);
+    return NULL;
+}
+
+int main() {
+    pthread_t tid1, tid2;
+    pthread_create(&tid2, 0, thread_l1_l2, 0);
+    pthread_mutex_lock(&l2); // acquire l2
+    pthread_t tid3; pthread_create(&tid3, 0, thread_l1, 0);
+    pthread_join(tid3, 0); // waits for thread that wants l1
+    pthread_mutex_unlock(&l2);
+}
+```
+
+### Frage
+Does the tool flag the potential deadlock, or does it suffer a False Negative because parent-thread locks are invisible inside child execution contexts?
+
+The tool output shows:
+```ps
+Checking location tags
+Sanitization was not necessary
+Function Pointer Removal
+Removing returns
+Pointer Analysis (0.001s)
+May Lock Set Analysis (0s)
+Must Lock Set Analysis (0s)
+*** Statistics
+Must-lockset lock case1: 4
+Must-lockset lock case2: 0
+Construct Lock Graph (0s)
+0 lock l1
+  owned at {([(_start, (14, file my_deadlock_test.c line 20), function_call), (main, (2, file my_deadlock_test.c line 22 function main), thread_create)], 24), ([(_start, (14, file my_deadlock_test.c line 20), function_call), (main, (5, file my_deadlock_test.c line 24 function main), thread_create)], 19)}
+  acquired ([(_start, (14, file my_deadlock_test.c line 20), function_call), (main, (2, file my_deadlock_test.c line 22 function main), thread_create)], 25)
+  -> 1
+1 lock l2
+  owned at {([(_start, (14, file my_deadlock_test.c line 20), function_call)], 3), ([(_start, (14, file my_deadlock_test.c line 20), function_call), (main, (2, file my_deadlock_test.c line 22 function main), thread_create)], 25)}
+*** Statistics:
+  Number of threads:                3
+  Number of threads in loop:        0
+  Number of locks:                  2
+  Number of lock operations:        4
+  Number of indeterminate lock ops: 0
+  Size of largest lock set:         2
+Check Cycles (0s)
+  Number of cycles:                 0
+  Number of non-concurrency checks: 0
+  Length of longest valid cycle:    0
+* potential deadlocks    0
+```
+
+We see that it shows 0 potential deadlocks. But the C-Programm implements a potential deadlock.
+
+```
+Main-Thread			thread_l1		thread_l1_l2
+	|					|				|
+acquires(l2)			|				|
+	|					|			acquires(l1)
+```
+
+Now we run into a deadlock:
+- Main-Thread waits for thread_l1 to finish
+- thread_l1 waits for lock l1
+- thread_l1_l2 waits for lock l2
+
+
+
+
+## Lockset
+
+Ein Lockset ist die Menge aller Locks, die ein Thread zu einem bestimmten Zeitpunkt gleichzeitig hält.
+
+Beispiel:
+```python
+Ereignis	Aktion			Lockset danach
+1. 			acquire(y)		{y}
+2.			acquire(x)		{y, x}
+3.			release(x)		{y}
+4.			release(y)		{}
+``` 
+
+
+## Lockgraph
+
+Jedes Lock spiegelt einen Knoten in einem Lockgraphen wieder.
+Bei jedem acquire eines Locks wird eine Kante aufgebaut von allen vorherigen Locks im Lockset zu dem neu hinzugefügten.
+Bsp.: 
+```
+lockset {x}
+acquire(y) 			    | Lockgraph adds x -> y
+lockset {x, y}
+acquire(z)
+lockset {x, y, z}   | Lockgrapg adds x -> z; y -> z
+```
+
+
+
+## Lock Dependencies
+
+
+
+
+
 
 
 
@@ -178,124 +309,4 @@ make -j2
 ```ps
 ~/Studium/Seminar/cbmc/src/goto-instrument/goto-instrument my_deadlock_test.o --show-deadlocks
 ```
-
-
-
-## Frage 3 zum Testskript
-
-Hier geht es um folgendes Sample Programm:
-
-```c
-#include <pthread.h>
-
-pthread_mutex_t l1 = PTHREAD_MUTEX_INITIALIZER;
-pthread_mutex_t l2 = PTHREAD_MUTEX_INITIALIZER;
-
-void* thread_l1_l2(void*) {
-    pthread_mutex_lock(&l1); // acquire l1
-    pthread_mutex_lock(&l2); // wants l2 -> potential deadlock here
-    pthread_mutex_unlock(&l2);
-    pthread_mutex_unlock(&l1);
-    return NULL;
-}
-
-void* thread_l1(void*) {
-    pthread_mutex_lock(&l1); // wants l1 -> potential deadlock here
-    pthread_mutex_unlock(&l1);
-    return NULL;
-}
-
-int main() {
-    pthread_t tid1, tid2;
-    pthread_create(&tid2, 0, thread_l1_l2, 0);
-    pthread_mutex_lock(&l2); // acquire l2
-    pthread_t tid3; pthread_create(&tid3, 0, thread_l1, 0);
-    pthread_join(tid3, 0); // waits for thread that wants l1
-    pthread_mutex_unlock(&l2);
-}
-```
-
-### Frage
-Does the tool flag the potential deadlock, or does it suffer a False Negative because parent-thread locks are invisible inside child execution contexts?
-
-The tool output shows:
-```ps
-Checking location tags
-Sanitization was not necessary
-Function Pointer Removal
-Removing returns
-Pointer Analysis (0.001s)
-May Lock Set Analysis (0s)
-Must Lock Set Analysis (0s)
-*** Statistics
-Must-lockset lock case1: 4
-Must-lockset lock case2: 0
-Construct Lock Graph (0s)
-0 lock l1
-  owned at {([(_start, (14, file my_deadlock_test.c line 20), function_call), (main, (2, file my_deadlock_test.c line 22 function main), thread_create)], 24), ([(_start, (14, file my_deadlock_test.c line 20), function_call), (main, (5, file my_deadlock_test.c line 24 function main), thread_create)], 19)}
-  acquired ([(_start, (14, file my_deadlock_test.c line 20), function_call), (main, (2, file my_deadlock_test.c line 22 function main), thread_create)], 25)
-  -> 1
-1 lock l2
-  owned at {([(_start, (14, file my_deadlock_test.c line 20), function_call)], 3), ([(_start, (14, file my_deadlock_test.c line 20), function_call), (main, (2, file my_deadlock_test.c line 22 function main), thread_create)], 25)}
-*** Statistics:
-  Number of threads:                3
-  Number of threads in loop:        0
-  Number of locks:                  2
-  Number of lock operations:        4
-  Number of indeterminate lock ops: 0
-  Size of largest lock set:         2
-Check Cycles (0s)
-  Number of cycles:                 0
-  Number of non-concurrency checks: 0
-  Length of longest valid cycle:    0
-* potential deadlocks    0
-```
-
-We see that it shows 0 potential deadlocks. But the C-Programm implements a potential deadlock.
-
-```
-Main-Thread			thread_l1		thread_l1_l2
-	|					|				|
-acquires(l2)			|				|
-	|					|			acquires(l1)
-```
-
-Now we run into a deadlock:
-- Main-Thread waits for thread_l1 to finish
-- thread_l1 waits for lock l1
-- thread_l1_l2 waits for lock l2
-
-
-
-
-## Lockset
-
-Ein Lockset ist die Menge aller Locks, die ein Thread zu einem bestimmten Zeitpunkt gleichzeitig hält.
-
-Beispiel:
-```python
-Ereignis	Aktion			Lockset danach
-1. 			acquire(y)		{y}
-2.			acquire(x)		{y, x}
-3.			release(x)		{y}
-4.			release(y)		{}
-``` 
-
-
-## Lockgraph
-
-Jedes Lock spiegelt einen Knoten in einem Lockgraphen wieder.
-Bei jedem acquire eines Locks wird eine Kante aufgebaut von allen vorherigen Locks im Lockset zu dem neu hinzugefügten.
-Bsp.: 
-```
-lockset {x}
-acquire(y) 			    | Lockgraph adds x -> y
-lockset {x, y}
-acquire(z)
-lockset {x, y, z}   | Lockgrapg adds x -> z; y -> z
-```
-
-
-
-## Lock Dependencies
 
