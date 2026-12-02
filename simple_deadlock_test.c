@@ -6,6 +6,7 @@ pthread_mutex_t mutex1 = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t mutex2 = PTHREAD_MUTEX_INITIALIZER;
 
 
+// Thread function that locks mutex1 and then tries to lock mutex2
 void* thread1(void* arg) {
     pthread_mutex_lock(&mutex1);
     pthread_mutex_lock(&mutex2);
