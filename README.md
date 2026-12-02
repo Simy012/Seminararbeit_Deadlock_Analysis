@@ -198,9 +198,9 @@ Es entsteht somit kein Mutex-Zyklus `l1 → l2 → l1`, obwohl die gezeigte Ausf
 
 ---
 
-## Beispiel 3: False Positive durch konservative Pointer- und Lockset-Information
+## Beispiel 3: False Positive - ein Lock-Graph-Zyklus ohne realen Deadlock
 
-**Kernaussage:** Zur Laufzeit wird jedes Mutex freigegeben, bevor das nächste angefordert wird. Eine flow-insensitive Pointer-Analyse kann jedoch beide Mutexes als mögliche Ziele eines Pointers zusammenfassen. Dadurch kann die May Lockset nach einem mehrdeutigen `unlock` Locks weiterhin als möglicherweise gehalten betrachten.
+**Kernaussage:** Die beiden Worker erzeugen die Lock-Reihenfolgen l2 → l3 und l3 → l2. Der daraus entstehende Zyklus ist jedoch nicht ausführbar: main verwendet l1 als Gate und ordnet damit die beiden Worker zeitlich.
 
 ### Code
 
@@ -245,41 +245,31 @@ int main(void) {
 }
 ```
 
-### Tatsächliches Laufzeitverhalten
+### Sicht des Lock Graphs
 
-- `worker12` sperrt und entsperrt zuerst `m1`, danach `m2`.
-- `worker21` sperrt und entsperrt zuerst `m2`, danach `m1`.
-- **Kein Thread hält das erste Mutex noch, wenn er das zweite anfordert.** Es gibt deshalb keine verschachtelte Warteabhängigkeit zwischen `m1` und `m2`.
-
-### Mögliche abstrakte Sicht der Analyse
-
-Die Pointer-Analyse ist im Paper flow-insensitive. Sie kann daher für die Pointer `p` und `q` jeweils die Zielmenge `{m1, m2}` bestimmen, statt die jeweilige Zuweisung zeitlich getrennt zu berücksichtigen.
-
-| Stelle in `worker12` | Mögliche abstrakte Information |
-|---|---|
-| `lock(p)` | `p` kann auf `m1` oder `m2` zeigen; danach kann die May Lockset `{m1, m2}` sein |
-| `unlock(p)` | Das konkrete Ziel ist nicht eindeutig; die May Lockset kann `{m1, m2}` behalten |
-| zweites `lock(p)` | Aus den möglicherweise gehaltenen Locks und den möglichen Zielen können u. a. `m1 → m2` und `m2 → m1` entstehen |
-
-**Warum kann `unlock(p)` die Menge nicht leeren?** Abbildung 8 des Papers beschreibt, dass bei einem mehrdeutigen Pointer nur dann ein einzelnes Lock entfernt wird, wenn genau ein Element der May Lockset mit der Points-to-Menge von `p` übereinstimmt. Hier ist die Schnittmenge `{m1, m2}` also zweielementig. Die Analyse kann nicht entscheiden, welches Mutex entsperrt wurde, und behält deshalb die konservative Menge `{m1, m2}` bei. Beim folgenden `lock(p)` kombiniert die Lock-Graph-Konstruktion diese möglichen gehaltenen Locks mit den möglichen Zielen `{m1, m2}`; so können die Kanten `m1 → m2` und `m2 → m1` entstehen.
-
-Analog kann die zweite Lock-Operation von `worker21` dieselben möglichen Abhängigkeiten beitragen. Zwischen den beiden Worker-Threads ist eine gleichzeitige Ausführung grundsätzlich möglich.
+- `thread_l1_l2_l3`: Beim Anfordern von `l3` werden `l1` und `l2` gehalten. Daraus entstehen unter anderem `l2 → l3`.
+- `thread_l3_l2`: Beim Anfordern von `l2` wird `l3` gehalten. Daraus entsteht `l3 → l2`.
 
 ```text
-Mögliche Kanten im abstrakten Lock Graph:
+l2 ──────▶ l3
+ ▲          │
+ └──────────┘
 
-m1 ──────▶ m2
- ▲           │
- └───────────┘
-
-Zyklus: m1 → m2 → m1
+Zyklus: l2 → l3 → l2
 ```
 
-**Warum ist das ein False-Positive-Kandidat?** Die abstrakte Analyse kann einen Zyklus erzeugen, obwohl die konkrete Programmausführung kein Mutex verschachtelt hält. Ursache ist die konservative Zusammenfassung möglicher Pointer-Ziele und Lockzustände.
+### Warum gibt es trotzdem keinen Deadlock?
 
-**Wichtiger Testhinweis:** Die Herleitung folgt der im Paper beschriebenen flow-insensitiven Pointer-Analyse und der May-Lockset-Transferfunktion (insbesondere Abbildung 8). Ob der verwendete `rebased-deadlock-analysis`-Branch für genau diesen Code tatsächlich einen Alarm ausgibt, muss praktisch geprüft und mit der Tool-Ausgabe belegt werden. Ohne diesen Test ist es ein begründeter False-Positive-Kandidat, kein bereits gemessenes Ergebnis.
+`main` sperrt `l1`, bevor `tid2` erzeugt wird, und wartet auf `tid2`, bevor `l1` wieder freigegeben wird:
 
-**Beim Erklären hervorheben:** Das Tool nimmt lieber zusätzliche mögliche Lock-Abhängigkeiten in Kauf, als eine mögliche Abhängigkeit vorschnell auszuschließen. Das verbessert die Soundness, kann aber die Präzision verringern.
+- **Worker 1 erhält `l1` zuerst:** `main` kann `l1` erst sperren, nachdem Worker 1 alle drei Locks wieder freigegeben hat. Worker 2 wird also erst danach gestartet.
+- **`main` erhält `l1` zuerst:** Worker 1 bleibt an `l1` stehen. Worker 2 wird gestartet und durch `pthread_join(tid2, ...)` beendet, bevor `main` `l1` freigibt. Erst danach kann Worker 1 weiterlaufen.
+
+Die beiden widersprüchlichen Lock-Reihenfolgen können somit nicht gleichzeitig wirksam werden. Der Zyklus im zusammengeführten Lock Graph ist in diesem Programm ein **False Positive**.
+
+**Bezug zum Paper:** Genau deshalb reicht die Cycle Detection allein nicht aus. Die Non-Concurrency Analysis soll Zyklus-Kanten ausschließen, deren zugehörige Lock-Operationen nicht gleichzeitig erreichbar sind. In diesem Beispiel entsteht die zeitliche Einschränkung durch `l1` in `main`; an den beiden für den Zyklus entscheidenden Lock-Stellen gibt es jedoch kein gemeinsames gehaltenes Mutex (`{l1, l2}` gegenüber `{l3}`). Ob der verwendete Branch diese zusätzliche Reihenfolge erkennt oder den Zyklus dennoch meldet, sollte mit seiner Ausgabe belegt werden.
+
+**Beim Erklären hervorheben:** Ein Zyklus zeigt eine mögliche Lock-Reihenfolge-Inversion – nicht automatisch einen realisierbaren Deadlock.
 
 ---
 
