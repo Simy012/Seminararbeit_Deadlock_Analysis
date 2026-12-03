@@ -52,7 +52,6 @@ pthread_mutex_t mutex2 = PTHREAD_MUTEX_INITIALIZER;
 
 static void *thread1(void *arg)
 {
-    (void)arg;
     pthread_mutex_lock(&mutex1);
     pthread_mutex_lock(&mutex2);
 
@@ -274,6 +273,160 @@ Anschließend prüft die Non-Concurrency Analysis, ob die Lock-Operationen der Z
 **Ergebnis der Beispielanalyse:** Der Zyklus wird durch diese Non-Concurrency-Prüfung nicht ausgeschlossen und bleibt ein potenzieller Deadlock. Das passt zur oben gezeigten möglichen blockierenden Ausführung.
 
 *Paper: Abschnitt 5, Algorithmus 3, sowie Abschnitt 6.2.*
+
+---
+
+
+# Beispiel 2: Join-vermittelter Deadlock – Grenze des Mutex-Lock-Graphs
+
+**Kernaussage:** Ein Thread wartet in `pthread_join`, während der gejointe Thread auf ein Mutex wartet, das von einem weiteren Thread gehalten wird. Dieser weitere Thread wartet seinerseits auf ein Mutex des Main-Threads.
+
+## Code
+
+```c
+#include <pthread.h>
+
+pthread_mutex_t l1 = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t l2 = PTHREAD_MUTEX_INITIALIZER;
+
+static void *thread_l1_l2(void *arg)
+{
+    pthread_mutex_lock(&l1);
+    pthread_mutex_lock(&l2);
+
+    pthread_mutex_unlock(&l2);
+    pthread_mutex_unlock(&l1);
+    return NULL;
+}
+
+static void *thread_l1(void *arg)
+{
+    pthread_mutex_lock(&l1);
+    pthread_mutex_unlock(&l1);
+    return NULL;
+}
+
+int main(void)
+{
+    pthread_t tid1, tid2;
+
+    pthread_create(&tid1, NULL, thread_l1_l2, NULL);
+    pthread_mutex_lock(&l2);
+    pthread_create(&tid2, NULL, thread_l1, NULL);
+
+    pthread_join(tid2, NULL);
+
+    pthread_mutex_unlock(&l2);
+    pthread_join(tid1, NULL);
+    return 0;
+}
+```
+
+## Eine mögliche Deadlock-Ausführung
+
+| Schritt | Thread 1 (`thread_l1_l2`) | Main-Thread | Thread 2 (`thread_l1`) |
+|---:|---|---|---|
+| 1 | sperrt `l1` | erzeugt Thread 1 | – |
+| 2 | hält `l1` | sperrt `l2` | – |
+| 3 | hält `l1` | erzeugt Thread 2 | fordert `l1` an – **wartet** |
+| 4 | fordert `l2` an – **wartet** | wartet in `pthread_join(tid2)` | wartet auf `l1` |
+
+Die Wartekette lautet:
+
+```text
+Main wartet auf Thread 2 (pthread_join)
+  └─ Thread 2 wartet auf l1
+       └─ Thread 1 hält l1 und wartet auf l2
+            └─ Main hält l2
+```
+
+## Sicht des Mutex-Lock-Graphs
+
+- Thread 1 hält `l1`, während er `l2` anfordert: **`l1 → l2`**.
+- Thread 2 fordert `l1` an, hält dabei aber kein anderes Mutex: **keine Lock-Graph-Kante**.
+- Main hält `l2`, wartet aber mit `pthread_join` statt mit einem weiteren Mutex-Aufruf: **keine Lock-Graph-Kante**.
+
+Es entsteht somit kein Mutex-Zyklus `l1 → l2 → l1`, obwohl die gezeigte Ausführung blockiert.
+
+**Einordnung:** Das Beispiel ist ein *False Negative im weiteren Sinn*, wenn Deadlocks allgemein auch Join-vermittelte Warteketten umfassen. Es zeigt eine Grenze der hier betrachteten Mutex-Lock-Graph-Abstraktion – nicht automatisch einen Widerspruch zur im Paper formulierten Soundness-Aussage für das dort modellierte Analyseproblem. Das Paper modelliert `pthread_join` und verwendet Create-/Join-Beziehungen in der Non-Concurrency Analysis; `pthread_join` wird dadurch aber nicht selbst zu einer Mutex-Kante im Lock Graph. Ob und wie der konkrete Branch den Fall meldet, muss mit der tatsächlichen Tool-Ausgabe überprüft werden.
+
+**Beim Erklären hervorheben:** Der Join ist für die Thread-Beziehung wichtig, aber der hier betrachtete Lock Graph bildet nur Abhängigkeiten zwischen Mutex-Erwerbungen ab.
+
+---
+
+# Beispiel 3: False Positive – ein Lock-Graph-Zyklus ohne realen Deadlock
+
+**Kernaussage:** Die beiden Worker erzeugen die Lock-Reihenfolgen `l2 → l3` und `l3 → l2`. Der daraus entstehende Zyklus ist jedoch nicht ausführbar: `main` verwendet `l1` als Gate und ordnet damit die beiden Worker zeitlich.
+
+## Code
+
+```c
+#include <pthread.h>
+pthread_mutex_t l1 = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t l2 = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t l3 = PTHREAD_MUTEX_INITIALIZER;
+
+// False positive example.
+
+void* thread_l1_l2_l3(void*) {
+  pthread_mutex_lock(&l1);
+  pthread_mutex_lock(&l2);
+  pthread_mutex_lock(&l3);
+  pthread_mutex_unlock(&l3);
+  pthread_mutex_unlock(&l2);
+  pthread_mutex_unlock(&l1);
+return NULL;
+}
+
+void* thread_l3_l2(void*) {
+  pthread_mutex_lock(&l3);
+  pthread_mutex_lock(&l2);
+  pthread_mutex_unlock(&l2);
+  pthread_mutex_unlock(&l3);
+return NULL;
+}
+
+int main(void) {
+  pthread_t tid1, tid2;
+
+  pthread_create(&tid1, NULL, thread_l1_l2_l3, NULL);
+  pthread_mutex_lock(&l1);
+  pthread_create(&tid2, NULL, thread_l3_l2, NULL);
+
+  pthread_join(tid2, NULL);
+
+  pthread_mutex_unlock(&l1);
+  
+  pthread_join(tid1, NULL);
+  return 0;
+}
+```
+
+## Sicht des Lock Graphs
+
+- `thread_l1_l2_l3`: Beim Anfordern von `l3` werden `l1` und `l2` gehalten. Daraus entstehen unter anderem `l2 → l3`.
+- `thread_l3_l2`: Beim Anfordern von `l2` wird `l3` gehalten. Daraus entsteht `l3 → l2`.
+
+```text
+l2 ──────▶ l3
+ ▲          │
+ └──────────┘
+
+Zyklus: l2 → l3 → l2
+```
+
+## Warum gibt es trotzdem keinen Deadlock?
+
+`main` sperrt `l1`, bevor `tid2` erzeugt wird, und wartet auf `tid2`, bevor `l1` wieder freigegeben wird:
+
+- **Worker 1 erhält `l1` zuerst:** `main` kann `l1` erst sperren, nachdem Worker 1 alle drei Locks wieder freigegeben hat. Worker 2 wird also erst danach gestartet.
+- **`main` erhält `l1` zuerst:** Worker 1 bleibt an `l1` stehen. Worker 2 wird gestartet und durch `pthread_join(tid2, ...)` beendet, bevor `main` `l1` freigibt. Erst danach kann Worker 1 weiterlaufen.
+
+Die beiden widersprüchlichen Lock-Reihenfolgen können somit nicht gleichzeitig wirksam werden. Der Zyklus im zusammengeführten Lock Graph ist in diesem Programm ein **False Positive**.
+
+**Bezug zum Paper:** Genau deshalb reicht die Cycle Detection allein nicht aus. Die Non-Concurrency Analysis soll Zyklus-Kanten ausschließen, deren zugehörige Lock-Operationen nicht gleichzeitig erreichbar sind. In diesem Beispiel entsteht die zeitliche Einschränkung durch `l1` in `main`; an den beiden für den Zyklus entscheidenden Lock-Stellen gibt es jedoch kein gemeinsames gehaltenes Mutex (`{l1, l2}` gegenüber `{l3}`). Ob der verwendete Branch diese zusätzliche Reihenfolge erkennt oder den Zyklus dennoch meldet, sollte mit seiner Ausgabe belegt werden.
+
+**Beim Erklären hervorheben:** Ein Zyklus zeigt eine mögliche Lock-Reihenfolge-Inversion – nicht automatisch einen realisierbaren Deadlock.
 
 ---
 
