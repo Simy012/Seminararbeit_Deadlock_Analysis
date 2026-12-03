@@ -79,13 +79,27 @@ int main(void)
 
 ## Eine mögliche Deadlock-Ausführung
 
-| Schritt | Main-Thread | Thread 1 |
-|---:|---|---|
-| 1 | erzeugt Thread 1 | – |
-| 2 | sperrt `mutex2` | – |
-| 3 | hält `mutex2` | sperrt `mutex1` |
-| 4 | fordert `mutex1` an – **wartet** | hält `mutex1` |
-| 5 | wartet auf `mutex1` | fordert `mutex2` an – **wartet** |
+```text
+Zeit ↓
+
+Main-Thread                 Thread 1
+    |                           |
+    |                           |
+    |--- Create Thread 1 ------>|
+    |                           |
+    |--- sperrt mutex2          |
+    |                           |
+    |                           |--- sperrt mutex1
+    |                           |
+    |--- fordert mutex1 an     |
+    |    (wartet)               |
+    |                           |
+    |                           |--- fordert mutex2 an
+    |                           |    (wartet)
+    |                           |
+    X                           X
+       DEADLOCK!
+```
 
 Beide Threads warten auf ein Mutex, das der jeweils andere hält. Diese Ausführung kommt nicht mehr voran.
 
@@ -171,7 +185,6 @@ Die gestrichelten Kanten stehen für die modellierten Thread-Beziehungen: `pthre
 
 Das Analyseframework verwendet zusätzlich **Places**. Ein Place verbindet eine Programmposition mit dem Funktionsaufruf- und Thread-Erzeugungskontext, über den diese Position erreicht wurde. So kann dieselbe Funktion in unterschiedlichen Kontexten getrennt betrachtet werden.
 
-*Paper: Abschnitt 3.1 und 3.2; insbesondere Abbildung 6 und das Place-Konzept.*
 
 ## 2. Dependency Analysis
 
@@ -184,7 +197,6 @@ Die Dependency Analysis ermittelt zunächst, welche Anweisungen die für die Dea
 
 Die Dependency Analysis filtert damit potenziell relevante Zuweisungen und Funktionsübergänge für die nachfolgende Pointer-Analyse. Sie berechnet selbst noch nicht, auf welche Mutex-Objekte ein Pointer zeigt.
 
-*Paper: Abschnitt 4, Algorithmus 1 und 2.*
 
 ## 3. Pointer Analysis
 
@@ -319,12 +331,32 @@ int main(void)
 
 ## Eine mögliche Deadlock-Ausführung
 
-| Schritt | Main-Thread | Thread 1 (`thread_l1_l2`) | Thread 2 (`thread_l1`) |
-|---:|---|---|---|
-| 1 | erzeugt Thread 1 | – | – |
-| 2 | sperrt `l2` | sperrt `l1` | – |
-| 3 | erzeugt Thread 2 | hält `l1` | fordert `l1` an – **wartet** |
-| 4 | wartet in `pthread_join(tid2)` | fordert `l2` an – **wartet** | wartet auf `l1` |
+```text
+Zeit ↓
+
+Main-Thread          Thread 1 (l1_l2)       Thread 2 (l1)
+    |                       |                     |
+    |                       |                     |
+    |--- Create Thread 1 -->|                     |
+    |                       |                     |
+    |--- sperrt l2          |                     |
+    |                       |                     |
+    |                       |--- sperrt l1        |
+    |                       |                     |
+    |--- Create Thread 2 ------------------------>|
+    |                       |                     |
+    |                       |                     |--- fordert l1 an
+    |                       |                     |    (wartet)
+    |                       |                     |
+    |--- pthread_join(tid2) |                     |
+    |    (wartet)           |                     |
+    |                       |                     |
+    |                       |--- fordert l2 an   |
+    |                       |    (wartet)         |
+    |                       |                     |
+    X                       X                     X
+                DEADLOCK!
+```
 
 Die Wartekette lautet:
 
@@ -342,8 +374,6 @@ Main wartet auf Thread 2 (pthread_join)
 - Main hält `l2`, wartet aber mit `pthread_join` statt mit einem weiteren Mutex-Aufruf: **keine Lock-Graph-Kante**.
 
 Es entsteht somit kein Mutex-Zyklus `l1 → l2 → l1`, obwohl die gezeigte Ausführung blockiert.
-
-**Einordnung:** Das Beispiel ist ein *False Negative im weiteren Sinn*, wenn Deadlocks allgemein auch Join-vermittelte Warteketten umfassen. Es zeigt eine Grenze der hier betrachteten Mutex-Lock-Graph-Abstraktion – nicht automatisch einen Widerspruch zur im Paper formulierten Soundness-Aussage für das dort modellierte Analyseproblem. Das Paper modelliert `pthread_join` und verwendet Create-/Join-Beziehungen in der Non-Concurrency Analysis; `pthread_join` wird dadurch aber nicht selbst zu einer Mutex-Kante im Lock Graph. Ob und wie der konkrete Branch den Fall meldet, muss mit der tatsächlichen Tool-Ausgabe überprüft werden.
 
 ---
 
@@ -416,14 +446,11 @@ Zyklus: l2 → l3 → l2
 
 Die beiden widersprüchlichen Lock-Reihenfolgen können somit nicht gleichzeitig wirksam werden. Der Zyklus im zusammengeführten Lock Graph ist in diesem Programm ein **False Positive**.
 
-**Bezug zum Paper:** Genau deshalb reicht die Cycle Detection allein nicht aus. Die Non-Concurrency Analysis soll Zyklus-Kanten ausschließen, deren zugehörige Lock-Operationen nicht gleichzeitig erreichbar sind. In diesem Beispiel entsteht die zeitliche Einschränkung durch `l1` in `main`; an den beiden für den Zyklus entscheidenden Lock-Stellen gibt es jedoch kein gemeinsames gehaltenes Mutex (`{l1, l2}` gegenüber `{l3}`). Ob der verwendete Branch diese zusätzliche Reihenfolge erkennt oder den Zyklus dennoch meldet, sollte mit seiner Ausgabe belegt werden.
-
-
 ---
 
 ## Quelle
 
-Daniel Kroening, Daniel Poetzl, Peter Schrammel und Björn Wachter: **Sound Static Deadlock Analysis for C/Pthreads (Extended Version)**, arXiv:1607.06927, 2016. Besonders relevant: Abschnitt 3 (Analyseframework, Pointer- und Lockset-Analysen), Abschnitt 4 (Dependency Analysis), Abschnitt 5 (Non-Concurrency Analysis), Abschnitt 6 (Lock Graph Analysis) sowie Abschnitte 7 und 10 (Evaluation und Schlussfolgerungen).
+Daniel Kroening, Daniel Poetzl, Peter Schrammel und Björn Wachter: **Sound Static Deadlock Analysis for C/Pthreads (Extended Version)**, arXiv:1607.06927, 2016.
 
 ---
 
