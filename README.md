@@ -91,7 +91,7 @@ Main-Thread                 Thread 1
     |                           |
     |                           |--- sperrt mutex1
     |                           |
-    |--- fordert mutex1 an     |
+    |--- fordert mutex1 an      |
     |    (wartet)               |
     |                           |
     |                           |--- fordert mutex2 an
