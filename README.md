@@ -1,23 +1,6 @@
 # Statische Deadlock-Analyse mit CPROVER
 
-
-## Fahrplan
-
-| Zeit | Thema | Leitfrage |
-|---:|---|---|
-| 0:00–0:45 | Einstieg | Was ist ein Deadlock und was prüft CPROVER statisch? |
-| 0:45–3:15 | Beispiel 1: echter Lock-Order-Deadlock | Wie entsteht aus Locksets ein Zyklus? |
-| 3:15–5:15 | Beispiel 2: Join-vermittelter Deadlock | Was bildet ein reiner Lock Graph nicht ab? |
-| 5:15–7:45 | Beispiel 3: False Positive | Wie kann eine konservative Analyse einen künstlichen Zyklus erzeugen? |
-| 7:45–9:30 | Vertiefung | Wie arbeiten Lockset-, Pointer- und Non-Concurrency-Analyse zusammen? |
-| 9:30–10:00 | Fazit | Was kann die Analyse aussagen – und was nicht? |
-
-## Drei Merksätze für den Vortrag
-
-- **Lockset:** Welche Mutexes können bzw. müssen an einer Programmstelle gehalten werden?
-- **Lock-Graph:** `A → B` bedeutet: Ein Thread kann `B` anfordern, während er `A` hält.
-- **Zyklus:** Ein Zyklus ist ein *potenzieller* Deadlock. Die Non-Concurrency Analysis prüft, ob die beteiligten Lock-Operationen gleichzeitig ausführbar sein können.
-
+Diese README erklärt die statische Deadlock-Analyse mit CPROVER anhand von drei C/Pthreads-Beispielen und zeigt deren Funktionsweise und Grenzen.
 
 Verwendet wird der `rebased-deadlock-analysis`-Branch im [CBMC/CPROVER-Repository](https://github.com/diffblue/cbmc). Grundlage der fachlichen Beschreibung ist das Paper **„Sound Static Deadlock Analysis for C/Pthreads“**.
 
@@ -30,6 +13,8 @@ Das Tool arbeitet **statisch**: Es muss keine konkrete Thread-Ausführung stattf
 Ein Deadlock beschreibt einen Zustand, in dem mehrere Threads aufgrund gegenseitiger Abhängigkeiten von Ressourcen in einem unauflösbaren Wartezustand verharren, wodurch die Fortsetzung ihrer Ausführung verhindert wird.
 
 **Beispiel 1:**
+
+<br>
 <img src="images/Example_deadlock_simple.png" width="400"/>
 
 <br>
@@ -37,6 +22,8 @@ Ein Deadlock beschreibt einen Zustand, in dem mehrere Threads aufgrund gegenseit
 <br>
 
 **Situation vor dem Deadlock:**
+
+<br>
 <img src="images/Example_deadlock_vermeidbar.png" width="400"/>
 
 <br>
@@ -44,15 +31,18 @@ Ein Deadlock beschreibt einen Zustand, in dem mehrere Threads aufgrund gegenseit
 <br>
 
 **Zirkuläre Situation:**
+
+<br>
 <img src="images/Example_deadlock_circular.png" width="400"/>
 
-# Teil 1 – Die drei Beispiele
+<br>
+<br>
 
-## Beispiel 1: Echter Deadlock durch vertauschte Lock-Reihenfolge
+# Beispiel 1: Echter Deadlock durch vertauschte Lock-Reihenfolge
 
 **Kernaussage:** Zwei Threads erwerben dieselben Mutexes in unterschiedlicher Reihenfolge. Dadurch entsteht der Zyklus `mutex1 → mutex2 → mutex1`.
 
-### Code
+## Code
 
 ```c
 #include <pthread.h>
@@ -62,6 +52,7 @@ pthread_mutex_t mutex2 = PTHREAD_MUTEX_INITIALIZER;
 
 static void *thread1(void *arg)
 {
+    (void)arg;
     pthread_mutex_lock(&mutex1);
     pthread_mutex_lock(&mutex2);
 
@@ -87,7 +78,7 @@ int main(void)
 }
 ```
 
-### Eine mögliche Deadlock-Ausführung
+## Eine mögliche Deadlock-Ausführung
 
 | Schritt | Thread 1 | Main-Thread |
 |---:|---|---|
@@ -98,7 +89,7 @@ int main(void)
 
 Beide Threads warten auf ein Mutex, das der jeweils andere hält. Diese Ausführung kommt nicht mehr voran.
 
-### Sicht der Analyse
+## Sicht der Analyse
 
 | Thread | Gehaltenes Mutex | Neu angefordert | Graphkante |
 |---|---|---|---|
@@ -119,165 +110,9 @@ Zyklus: mutex1 → mutex2 → mutex1
 
 ---
 
-## Beispiel 2: Join-vermittelter Deadlock – Grenze des Mutex-Lock-Graphs
+# Aufbau des Analyse-Tools
 
-**Kernaussage:** Ein Thread wartet in `pthread_join`, während der gejointe Thread auf ein Mutex wartet, das von einem weiteren Thread gehalten wird. Dieser weitere Thread wartet seinerseits auf ein Mutex des Main-Threads.
-
-### Code
-
-```c
-#include <pthread.h>
-
-pthread_mutex_t l1 = PTHREAD_MUTEX_INITIALIZER;
-pthread_mutex_t l2 = PTHREAD_MUTEX_INITIALIZER;
-
-static void *thread_l1_l2(void *arg)
-{
-    (void)arg;
-    pthread_mutex_lock(&l1);
-    pthread_mutex_lock(&l2);
-
-    pthread_mutex_unlock(&l2);
-    pthread_mutex_unlock(&l1);
-    return NULL;
-}
-
-static void *thread_l1(void *arg)
-{
-    (void)arg;
-    pthread_mutex_lock(&l1);
-    pthread_mutex_unlock(&l1);
-    return NULL;
-}
-
-int main(void)
-{
-    pthread_t tid1, tid2;
-
-    pthread_create(&tid1, NULL, thread_l1_l2, NULL);
-    pthread_mutex_lock(&l2);
-    pthread_create(&tid2, NULL, thread_l1, NULL);
-
-    pthread_join(tid2, NULL);
-
-    pthread_mutex_unlock(&l2);
-    pthread_join(tid1, NULL);
-    return 0;
-}
-```
-
-### Eine mögliche Deadlock-Ausführung
-
-| Schritt | Thread 1 (`thread_l1_l2`) | Main-Thread | Thread 2 (`thread_l1`) |
-|---:|---|---|---|
-| 1 | sperrt `l1` | erzeugt Thread 1 | – |
-| 2 | hält `l1` | sperrt `l2` | – |
-| 3 | hält `l1` | erzeugt Thread 2 | fordert `l1` an – **wartet** |
-| 4 | fordert `l2` an – **wartet** | wartet in `pthread_join(tid2)` | wartet auf `l1` |
-
-Die Wartekette lautet:
-
-```text
-Main wartet auf Thread 2 (pthread_join)
-  └─ Thread 2 wartet auf l1
-       └─ Thread 1 hält l1 und wartet auf l2
-            └─ Main hält l2
-```
-
-### Sicht des Mutex-Lock-Graphs
-
-- Thread 1 hält `l1`, während er `l2` anfordert: **`l1 → l2`**.
-- Thread 2 fordert `l1` an, hält dabei aber kein anderes Mutex: **keine Lock-Graph-Kante**.
-- Main hält `l2`, wartet aber mit `pthread_join` statt mit einem weiteren Mutex-Aufruf: **keine Lock-Graph-Kante**.
-
-Es entsteht somit kein Mutex-Zyklus `l1 → l2 → l1`, obwohl die gezeigte Ausführung blockiert.
-
-**Einordnung:** Das Beispiel ist ein *False Negative im weiteren Sinn*, wenn Deadlocks allgemein auch Join-vermittelte Warteketten umfassen. Es zeigt eine Grenze der hier betrachteten Mutex-Lock-Graph-Abstraktion – nicht automatisch einen Widerspruch zur im Paper formulierten Soundness-Aussage für das dort modellierte Analyseproblem. Das Paper modelliert `pthread_join` und verwendet Create-/Join-Beziehungen in der Non-Concurrency Analysis; `pthread_join` wird dadurch aber nicht selbst zu einer Mutex-Kante im Lock Graph. Die Aussage beschreibt die aus dem Paper rekonstruierte Lock-Graph-Sicht; ob und wie der konkrete Branch den Fall meldet, muss mit der tatsächlichen Tool-Ausgabe überprüft werden.
-
-**Beim Erklären hervorheben:** Der Join ist für die Thread-Beziehung wichtig, aber der hier betrachtete Lock Graph bildet nur Abhängigkeiten zwischen Mutex-Erwerbungen ab.
-
----
-
-## Beispiel 3: False Positive - ein Lock-Graph-Zyklus ohne realen Deadlock
-
-**Kernaussage:** Die beiden Worker erzeugen die Lock-Reihenfolgen l2 → l3 und l3 → l2. Der daraus entstehende Zyklus ist jedoch nicht ausführbar: main verwendet l1 als Gate und ordnet damit die beiden Worker zeitlich.
-
-### Code
-
-```c
-#include <pthread.h>
-pthread_mutex_t l1 = PTHREAD_MUTEX_INITIALIZER;
-pthread_mutex_t l2 = PTHREAD_MUTEX_INITIALIZER;
-pthread_mutex_t l3 = PTHREAD_MUTEX_INITIALIZER;
-
-// False positive example.
-
-void* thread_l1_l2_l3(void*) {
-  pthread_mutex_lock(&l1);
-  pthread_mutex_lock(&l2);
-  pthread_mutex_lock(&l3);
-  pthread_mutex_unlock(&l3);
-  pthread_mutex_unlock(&l2);
-  pthread_mutex_unlock(&l1);
-return NULL;
-}
-
-void* thread_l3_l2(void*) {
-  pthread_mutex_lock(&l3);
-  pthread_mutex_lock(&l2);
-  pthread_mutex_unlock(&l2);
-  pthread_mutex_unlock(&l3);
-return NULL;
-}
-
-int main(void) {
-  pthread_t tid1, tid2;
-
-  pthread_create(&tid1, NULL, thread_l1_l2_l3, NULL);
-
-  pthread_mutex_lock(&l1);
-  pthread_create(&tid2, NULL, thread_l3_l2, NULL);
-
-  pthread_join(tid2, NULL);
-  pthread_mutex_unlock(&l1);  
-  pthread_join(tid1, NULL);
-  return 0;
-}
-```
-
-### Sicht des Lock Graphs
-
-- `thread_l1_l2_l3`: Beim Anfordern von `l3` werden `l1` und `l2` gehalten. Daraus entstehen unter anderem `l2 → l3`.
-- `thread_l3_l2`: Beim Anfordern von `l2` wird `l3` gehalten. Daraus entsteht `l3 → l2`.
-
-```text
-l2 ──────▶ l3
- ▲          │
- └──────────┘
-
-Zyklus: l2 → l3 → l2
-```
-
-### Warum gibt es trotzdem keinen Deadlock?
-
-`main` sperrt `l1`, bevor `tid2` erzeugt wird, und wartet auf `tid2`, bevor `l1` wieder freigegeben wird:
-
-- **Worker 1 erhält `l1` zuerst:** `main` kann `l1` erst sperren, nachdem Worker 1 alle drei Locks wieder freigegeben hat. Worker 2 wird also erst danach gestartet.
-- **`main` erhält `l1` zuerst:** Worker 1 bleibt an `l1` stehen. Worker 2 wird gestartet und durch `pthread_join(tid2, ...)` beendet, bevor `main` `l1` freigibt. Erst danach kann Worker 1 weiterlaufen.
-
-Die beiden widersprüchlichen Lock-Reihenfolgen können somit nicht gleichzeitig wirksam werden. Der Zyklus im zusammengeführten Lock Graph ist in diesem Programm ein **False Positive**.
-
-**Bezug zum Paper:** Genau deshalb reicht die Cycle Detection allein nicht aus. Die Non-Concurrency Analysis soll Zyklus-Kanten ausschließen, deren zugehörige Lock-Operationen nicht gleichzeitig erreichbar sind. In diesem Beispiel entsteht die zeitliche Einschränkung durch `l1` in `main`; an den beiden für den Zyklus entscheidenden Lock-Stellen gibt es jedoch kein gemeinsames gehaltenes Mutex (`{l1, l2}` gegenüber `{l3}`). Ob der verwendete Branch diese zusätzliche Reihenfolge erkennt oder den Zyklus dennoch meldet, sollte mit seiner Ausgabe belegt werden.
-
-**Beim Erklären hervorheben:** Ein Zyklus zeigt eine mögliche Lock-Reihenfolge-Inversion – nicht automatisch einen realisierbaren Deadlock.
-
----
-
-# Teil 2 – Vertiefung: Was passiert zwischen den Beispielen?
-
-## 1. Analyse-Pipeline im Überblick
-
-Das Paper beschreibt mehrere Analysen, die aufeinander aufbauen. Die Abbildung vereinfacht die Datenflüsse; insbesondere wird die Non-Concurrency Analysis bei der Zyklusprüfung bedarfsweise abgefragt.
+Das Paper beschreibt mehrere Analysen, die aufeinander aufbauen. Die Abbildung zeigt den vereinfachten Ablauf:
 
 ```mermaid
 flowchart TD
@@ -293,125 +128,270 @@ flowchart TD
     I --> J[ Potenzieller Deadlock oder Zyklus verworfen ]
 ```
 
-## 2. ICFA und Places – Kontrollfluss mit Thread- und Aufrufkontext
-
-**ICFA** steht für *Interprocedural Control Flow Automaton*. Das Programm wird als Graph dargestellt:
-
-- Knoten repräsentieren Programmpositionen (*Locations*).
-- Kanten repräsentieren Operationen und Kontrollflussübergänge.
-- Zusätzliche Kanten modellieren Funktionsaufruf/-rückkehr sowie Thread-Erzeugung, Thread-Eintritt, Thread-Ende und Join.
-
-Ein **Place** verbindet eine Programmposition mit der Historie der Funktionsaufrufe und Thread-Erzeugungen, die zu ihr geführt hat. Dieselbe Funktion kann dadurch in unterschiedlichen Aufruf- oder Thread-Kontexten getrennt analysiert werden. Diese Kontext- und Thread-Sensitivität soll verhindern, dass nicht zusammengehörige Informationen unnötig vermischt werden.
-
-
-*Paper: Abschnitt 3.1 und 3.2; insbesondere Abbildung 6 und die Erläuterung des Place-Konzepts.*
-
-## 3. Dependency Analysis – irrelevante Anweisungen ausblenden
-
-Die Pointer-Analyse kann teuer sein. Deshalb identifiziert die Dependency Analysis vorab Anweisungen, die die Ausdrücke in Lock-, Create- und Join-Operationen beeinflussen können.
-
-Vereinfacht:
-
-1. Start mit den Variablen in den Lock-Ausdrücken sowie den relevanten Thread-ID-Ausdrücken.
-2. Zuweisungen mit gemeinsamen Variablenbezeichnern werden als potenziell abhängig markiert.
-3. Die Variablen dieser Zuweisungen werden ergänzt; der Vorgang wird bis zu einem Fixpunkt wiederholt.
-4. Abhängigkeiten über Argumente, Parameter, Rückgabewerte und Thread-Erzeugung werden ebenfalls verfolgt.
-
-Die Analyse ist laut Paper context-insensitive und flow-insensitive. Sie dient der Effizienz und ersetzt nicht die anschließende Pointer-Analyse.
-
-*Paper: Abschnitt 4, Algorithmus 1 und 2.*
-
-## 4. Pointer Analysis – mögliche Ziele von Pointer-Ausdrücken
-
-Die Pointer-Analyse bestimmt für Pointer-Ausdrücke eine Menge möglicher Speicherobjekte (*points-to set*). Für `pthread_mutex_lock(p)` ist dadurch bekannt, welche Mutex-Objekte `p` möglicherweise referenziert.
-
-- **Eindeutiges Ziel:** `p` zeigt auf `m1` – die Analyse kann mit diesem Objekt arbeiten.
-- **Mehrere mögliche Ziele:** `p` kann auf `m1` oder `m2` zeigen – beide müssen konservativ berücksichtigt werden.
-- **Unbestimmtes Ziel:** Das Paper verwendet `⋆` für nicht genauer bestimmbare Objekte und behandelt solche Fälle konservativ.
-
-Die Pointer-Analyse des Papers ist **flow-insensitive**, aber in das kontext- und thread-sensitive Framework eingebettet. Flow-insensitive bedeutet hier, dass die Analyse die Reihenfolge der Zuweisungen für diese Pointer-Information nicht präzise unterscheidet. Das kann zusätzliche mögliche Ziele ergeben.
-
-*Paper: Abschnitt 3.4; die Rolle der Pointer-Analyse für False Positives wird auch in Abschnitt 7 und 10 diskutiert.*
-
-## 5. May Lockset und Must Lockset
-
-Ein Lockset beschreibt die Locks, die an einer Programmposition gehalten werden können bzw. müssen.
-
-| Analyse | Bedeutung | Verwendung im Paper |
-|---|---|---|
-| **May Lockset** | Locks, die möglicherweise gehalten werden | Grundlage der Lock-Graph-Konstruktion |
-| **Must Lockset** | Locks, die sicher gehalten werden | Erkennt gemeinsame Schutz-Locks in der Non-Concurrency Analysis |
-
-Beispiel für einen einfachen, eindeutigen Kontrollfluss:
-
-```text
-Aktion                  Lockset danach
-lock(x)                 {x}
-lock(y)                 {x, y}
-unlock(y)               {x}
-unlock(x)               {}
-```
-
-Bei Pointer-Ausdrücken mit mehreren möglichen Zielen ist `unlock` schwieriger: Das Tool darf nicht einfach alle möglichen Ziele aus der Lockset entfernen, denn ein konkreter `pthread_mutex_unlock` gibt nur ein Mutex frei. Die May-Analyse entfernt ein Lock deshalb nur dann eindeutig, wenn die Pointer-Information dies zulässt; bei Mehrdeutigkeit bleibt die abstrakte Menge konservativ.
-
-*Paper: Abschnitt 3.5 und Abbildung 8.*
-
-## 6. Lock Graph und Zyklenerkennung
-
-Ein Knoten entspricht einem Mutex-Objekt. Eine Kante `A → B` steht für eine Lock-Operation, die `B` anfordert, während `A` möglicherweise bereits gehalten wird.
-
-Formal speichert das Paper eine Kante mit dem zugehörigen Place:
-
-```text
-(A, place, B)
-```
-
-Für jeden Lock-Aufruf werden mögliche gehaltene Locks aus der May Lockset mit möglichen Zielobjekten aus der Pointer-Analyse kombiniert. Daher können bei unpräzisen Pointer-Informationen zusätzliche Kanten entstehen.
-
-Ein gerichteter Zyklus wie `A → B → A` ist ein Kandidat für eine zyklische Lock-Abhängigkeit. Er beweist für sich allein noch keinen konkreten Deadlock: Die beteiligten Programmstellen müssen auch in zueinander passenden Ausführungskontexten gleichzeitig erreichbar sein können.
-
-*Paper: Abschnitt 6.1 und 6.2; Abbildungen 9 und 10.*
-
-## 7. Non-Concurrency Analysis – kann der Zyklus überhaupt gleichzeitig auftreten?
-
-Die Non-Concurrency Analysis versucht, unmögliche Kombinationen von Lock-Operationen aus dem Zyklus auszuschließen. Das Paper nennt zwei Kriterien:
-
-1. **Common Locks:** Wenn zwei relevante Programmstellen jeweils ein gemeinsames Mutex sicher halten, können sie nicht gleichzeitig erreicht werden. Dafür wird die Schnittmenge der Must Locksets betrachtet.
-2. **Create/Join-Beziehungen:** Die ICFA wird untersucht, um festzustellen, ob ein Thread bereits gejoined sein muss, bevor die andere Programmstelle erreicht werden kann.
-
-Die Prüfung findet bedarfsweise während der Zyklusprüfung statt. Sie reduziert False Positives, indem sie Zyklen verwirft, deren Kanten nicht gleichzeitig auftreten können.
-
-*Paper: Abschnitt 5, Algorithmus 3, sowie Abschnitt 6.2.*
-
-## 8. Aussagekraft und Grenzen
-
-- **Soundness im Paper:** Die Autoren beschreiben ihren Ansatz als sound für Programme mit definiertem Verhalten gemäß C-Standard und im Rahmen des betrachteten C/Pthreads-Analysemodells.
-- **False Positives:** Konservative Points-to- und Lockset-Informationen können zusätzliche Kanten und damit Zyklen erzeugen, die in keiner konkreten Ausführung als Deadlock auftreten.
-- **Grenze des Lock-Graph-Modells:** Der Lock Graph bildet Lock-Erwerbsreihenfolgen ab. Nicht jede denkbare Warteabhängigkeit lässt sich allein als Mutex-Zyklus darstellen; Beispiel 2 illustriert diese Abgrenzung.
-- **Aufwand:** Laut Evaluation ist die Pointer-Analyse der mit Abstand größte Laufzeitfaktor.
-
-### Zahlen aus der Paper-Evaluation
-
-| Angabe | Ergebnis |
-|---|---:|
-| Untersuchte Debian-C-Programme | 715 |
-| Gesamtumfang | 7,1 MLOC |
-| Zusätzlich mit Deadlocks versehene Programme | 8 |
-| Erkannte eingefügte Deadlocks | 8 von 8 |
-| Programme, für die Deadlock-Freiheit bewiesen wurde | 262 |
-
-Die Zahlen beziehen sich auf die Benchmarks und Rahmenbedingungen der Veröffentlichung, nicht auf den hier verwendeten Branch oder die drei Beispiele dieser README.
+**Merken:** Der Lock Graph erzeugt zunächst Deadlock-Kandidaten. Erst die zusätzliche Prüfung der Ausführbarkeit entscheidet, ob ein Zyklus bestehen bleibt.
 
 ---
 
-## Fazit für den Vortrag
+# Analyse von Beispiel 1 – Schritt für Schritt
 
-**CPROVER leitet mögliche Lock-Abhängigkeiten statisch aus Pointer- und Lockset-Informationen ab, sucht Zyklen im Lock Graph und prüft anschließend, ob deren Lock-Operationen gleichzeitig ausführbar sein können.** Die Beispiele zeigen die drei wichtigen Perspektiven:
+Im Folgenden wird dieselbe Analyse-Pipeline auf das erste Beispiel angewendet. Die Darstellung ist bewusst vereinfacht und zeigt die für dieses Programm relevanten Informationen. Die genaue interne Ausgabe kann je nach Version des `rebased-deadlock-analysis`-Branches abweichen.
+
+## 1. Vorverarbeitung und ICFA
+
+CPROVER wandelt das C-Programm in eine **ICFA** (*Interprocedural Control Flow Automaton*) um. Knoten stehen für Programmpositionen (*Locations*), Kanten für Operationen und Kontrollflussübergänge. Zusätzlich werden Funktions- und Thread-Übergänge modelliert.
+
+Für Beispiel 1 gibt es zwei relevante Kontrollflussbereiche:
+
+- **Main-Thread:** Erzeugt `thread1`, sperrt danach `mutex2` und `mutex1`, gibt beide frei und führt anschließend `pthread_join` aus.
+- **Thread 1:** Beginnt an der Thread-Einstiegsstelle, sperrt `mutex1` und `mutex2` und gibt beide in umgekehrter Reihenfolge frei.
+
+```mermaid
+flowchart LR
+    subgraph MAIN[Main-Thread]
+        M0["pthread_create(&tid, thread1)"] --> M1["lock(mutex2)"]
+        M1 --> M2["lock(mutex1)"]
+        M2 --> M3["unlock(mutex1)"]
+        M3 --> M4["unlock(mutex2)"]
+        M4 --> M5["pthread_join(tid)"]
+        M5 --> M6["return"]
+    end
+
+    subgraph WORKER[Thread 1]
+        T0["thread entry"] --> T1["lock(mutex1)"]
+        T1 --> T2["lock(mutex2)"]
+        T2 --> T3["unlock(mutex2)"]
+        T3 --> T4["unlock(mutex1)"]
+        T4 --> T5["thread exit"]
+    end
+
+    M0 -. "thread entry" .-> T0
+    T5 -. "thread join" .-> M5
+```
+
+Die gestrichelten Kanten stehen für die modellierten Thread-Beziehungen: `pthread_create` führt zum Thread-Einstieg; der Thread-Abschluss ist mit der passenden Join-Stelle verbunden. Das Diagramm zeigt Kontrollfluss und Beziehungen, nicht einen festen zeitlichen Ablauf zwischen den Threads.
+
+Das Analyseframework verwendet zusätzlich **Places**. Ein Place verbindet eine Programmposition mit dem Funktionsaufruf- und Thread-Erzeugungskontext, über den diese Position erreicht wurde. So kann dieselbe Funktion in unterschiedlichen Kontexten getrennt betrachtet werden.
+
+*Paper: Abschnitt 3.1 und 3.2; insbesondere Abbildung 6 und das Place-Konzept.*
+
+## 2. Dependency Analysis
+
+Die Dependency Analysis ermittelt zunächst, welche Anweisungen die für die Deadlock-Analyse relevanten Ausdrücke beeinflussen können. Relevant sind insbesondere:
+
+- die Argumente der `pthread_mutex_lock`- und `pthread_mutex_unlock`-Aufrufe;
+- die Thread-ID, die über `pthread_create` geschrieben und bei `pthread_join` verwendet wird.
+
+**Im Beispiel:** Die Mutexes werden direkt über `&mutex1` und `&mutex2` adressiert. Es gibt keine zusätzlichen Pointer-Zuweisungen, deren Abhängigkeiten verfolgt werden müssten. Die Variable `tid` verbindet dagegen die Erzeugung des Threads mit dem späteren Join.
+
+Die Dependency Analysis filtert damit potenziell relevante Zuweisungen und Funktionsübergänge für die nachfolgende Pointer-Analyse. Sie berechnet selbst noch nicht, auf welche Mutex-Objekte ein Pointer zeigt.
+
+*Paper: Abschnitt 4, Algorithmus 1 und 2.*
+
+## 3. Pointer Analysis
+
+Die Pointer-Analyse bestimmt für Pointer-Ausdrücke die Menge möglicher Speicherobjekte (*points-to set*). Sie ist im Paper flow-insensitive, arbeitet aber innerhalb des kontext- und thread-sensitiven Analyseframeworks.
+
+**Im Beispiel:** Alle Lock-Aufrufe verwenden direkte Adressen globaler Mutex-Variablen. Daher sind die Zielmengen eindeutig:
+
+| Ausdruck im Lock-Aufruf | Mögliches Zielobjekt |
+|---|---|
+| `&mutex1` | `{mutex1}` |
+| `&mutex2` | `{mutex2}` |
+
+Es gibt hier weder mehrere mögliche Ziele noch ein unbestimmtes Ziel `⋆`. Die Pointer-Analyse muss also keine mehrdeutigen Mutex-Referenzen berücksichtigen.
+
+*Paper: Abschnitt 3.4.*
+
+## 4. May Lockset Analysis
+
+Die **May Lockset Analysis** berechnet, welche Locks an einer Programmposition möglicherweise bereits gehalten werden. Sie wird für die Lock-Graph-Konstruktion verwendet.
+
+Für die Entstehung einer Graphkante ist die Menge **vor** dem jeweiligen `pthread_mutex_lock` entscheidend:
+
+| Lock-Aufruf | Möglicherweise bereits gehalten (May Lockset) |
+|---|---|
+| Thread 1: `lock(mutex1)` | `{}` |
+| Thread 1: `lock(mutex2)` | `{mutex1}` |
+| Main: `lock(mutex2)` | `{}` |
+| Main: `lock(mutex1)` | `{mutex2}` |
+
+Beispiel: Wenn Thread 1 `mutex2` anfordert, kann er `mutex1` bereits halten. Deshalb kann daraus die Abhängigkeit `mutex1 → mutex2` entstehen.
+
+*Paper: Abschnitt 3.5 und Abbildung 8.*
+
+## 5. Must Lockset Analysis
+
+Die **Must Lockset Analysis** berechnet, welche Locks an einer Programmposition auf jedem relevanten Pfad sicher gehalten werden. Sie wird insbesondere von der Non-Concurrency Analysis verwendet, um gemeinsame Schutz-Locks zu erkennen.
+
+In Beispiel 1 gibt es innerhalb der beiden Lock-Sequenzen keine Verzweigungen. Deshalb stimmen die relevanten May- und Must-Locksets an den Lock-Aufrufstellen überein:
+
+| Lock-Aufruf | May Lockset | Must Lockset |
+|---|---|---|
+| Thread 1: `lock(mutex1)` | `{}` | `{}` |
+| Thread 1: `lock(mutex2)` | `{mutex1}` | `{mutex1}` |
+| Main: `lock(mutex2)` | `{}` | `{}` |
+| Main: `lock(mutex1)` | `{mutex2}` | `{mutex2}` |
+
+An den beiden für den Zyklus entscheidenden Stellen – Thread 1 fordert `mutex2` an und Main fordert `mutex1` an – gibt es **kein gemeinsames sicher gehaltenes Mutex**: `{mutex1} ∩ {mutex2} = {}`.
+
+*Paper: Abschnitt 3.5 sowie die Must-Lockset-Definition in Anhang C.*
+
+## 6. Lock-Graph-Konstruktion
+
+Für jeden Lock-Aufruf kombiniert CPROVER:
+
+1. die möglicherweise bereits gehaltenen Locks aus der May Lockset;
+2. die möglichen Zielobjekte aus der Pointer-Analyse.
+
+Für jedes Paar wird eine gerichtete Kante angelegt. Die ersten Lock-Aufrufe der beiden Threads erzeugen keine Kante, weil zuvor kein Mutex gehalten wird.
+
+| Lock-Aufruf | Bereits gehalten | Angefordert | Graphkante |
+|---|---|---|---|
+| Thread 1: `lock(mutex2)` | `mutex1` | `mutex2` | `mutex1 → mutex2` |
+| Main: `lock(mutex1)` | `mutex2` | `mutex1` | `mutex2 → mutex1` |
+
+```text
+mutex1 ──────▶ mutex2
+   ▲              │
+   └──────────────┘
+
+Zyklus: mutex1 → mutex2 → mutex1
+```
+
+Im Paper enthält eine Kante zusätzlich den zugehörigen Place, damit die Lock-Abhängigkeit einem konkreten Programm- und Thread-Kontext zugeordnet werden kann.
+
+*Paper: Abschnitt 6.1, Abbildungen 9 und 10.*
+
+## 7. Cycle Detection und Non-Concurrency Analysis
+
+Die Cycle Detection findet den gerichteten Zyklus `mutex1 → mutex2 → mutex1`. Dieser ist zunächst ein **potenzieller** Deadlock.
+
+Anschließend prüft die Non-Concurrency Analysis, ob die Lock-Operationen der Zyklus-Kanten nicht gleichzeitig ausgeführt werden können. Das Paper nennt dafür insbesondere zwei Kriterien:
+
+- **Common Locks:** Die Must Locksets der beiden relevanten Stellen werden auf gemeinsame sicher gehaltene Mutexes geprüft. Hier ist der Schnitt leer: `{mutex1} ∩ {mutex2} = {}`. Der Zyklus kann also nicht durch ein gemeinsames Schutz-Lock ausgeschlossen werden.
+- **Create/Join-Beziehungen:** Die Analyse berücksichtigt, ob eine Thread-Erzeugung und ein passender Join eine gleichzeitige Ausführung ausschließen. In Beispiel 1 liegt `pthread_join` erst hinter den beiden Lock-Aufrufen und den Unlocks im Main-Thread. Der Join verhindert daher nicht, dass die beiden entscheidenden Lock-Aufrufe gleichzeitig erreichbar sind.
+
+**Ergebnis der Beispielanalyse:** Der Zyklus wird durch diese Non-Concurrency-Prüfung nicht ausgeschlossen und bleibt ein potenzieller Deadlock. Das passt zur oben gezeigten möglichen blockierenden Ausführung.
+
+*Paper: Abschnitt 5, Algorithmus 3, sowie Abschnitt 6.2.*
+
+---
+
+# Fazit für den Vortrag
+
+**CPROVER leitet mögliche Lock-Abhängigkeiten statisch aus Pointer- und Lockset-Informationen ab, sucht Zyklen im Lock Graph und prüft anschließend, ob deren Lock-Operationen gleichzeitig ausführbar sein können.** Die drei Beispiele zeigen:
 
 1. Ein real möglicher Deadlock erzeugt einen plausiblen Lock-Graph-Zyklus.
-2. Eine Wartekette über `pthread_join` kann außerhalb des Mutex-Zyklus-Modells liegen.
-3. Konservative Abstraktionen können zusätzliche Kanten und damit False-Positive-Kandidaten erzeugen.
+2. Eine Wartekette über `pthread_join` kann über die reine Mutex-Reihenfolge hinausgehen.
+3. Ein Lock-Graph-Zyklus ist zunächst nur ein Kandidat und muss auf gleichzeitige Ausführbarkeit geprüft werden.
 
 ## Quelle
 
 Daniel Kroening, Daniel Poetzl, Peter Schrammel und Björn Wachter: **Sound Static Deadlock Analysis for C/Pthreads (Extended Version)**, arXiv:1607.06927, 2016. Besonders relevant: Abschnitt 3 (Analyseframework, Pointer- und Lockset-Analysen), Abschnitt 4 (Dependency Analysis), Abschnitt 5 (Non-Concurrency Analysis), Abschnitt 6 (Lock Graph Analysis) sowie Abschnitte 7 und 10 (Evaluation und Schlussfolgerungen).
+
+---
+
+# Setup
+
+Als Umgebung habe ich mit WSL Ubuntu 22.04 unter Windows installiert.
+
+## Ausgeführte Befehle
+
+### 1. Tools updaten / installieren
+
+```bash
+sudo apt update
+sudo apt install -y build-essential git flex bison cmake curl wget python3
+```
+
+### 2. Ordner anlegen und Repository klonen
+
+```bash
+mkdir -p ~/Studium/Seminar
+cd ~/Studium/Seminar
+
+git clone https://github.com/diffblue/cbmc.git
+cd cbmc
+```
+
+### 3. In den richtigen Branch auschecken
+
+```bash
+git switch rebased-deadlock-analysis
+```
+
+### 4. Abhängigkeit herunterladen
+
+```bash
+make minisat2-download
+```
+
+### 5. Veraltete Makefiles updaten
+
+Bei Bison 3.8.x kann es zu Fehlern kommen, weil ältere Makefiles `.hpp`-Header umbenennen, obwohl die generierten C++-Dateien weiterhin `.hpp` einbinden. In den folgenden betroffenen Makefiles müssen die Parser-Regeln angepasst werden.
+
+Für `src/ansi-c/Makefile`:
+
+```make
+ansi_c_y.tab.cpp: parser.y
+	$(YACC) $(YFLAGS) $$flags -pyyansi_c -d --defines=ansi_c_y.tab.h parser.y -o $@
+
+ansi_c_y.tab.h: ansi_c_y.tab.cpp
+	@test -f ansi_c_y.tab.h
+```
+
+Für `src/xmllang/Makefile`:
+
+```make
+xml_y.tab.cpp: parser.y
+	$(YACC) $(YFLAGS) $$flags -pyyxml -d --defines=xml_y.tab.h parser.y -o $@
+
+xml_y.tab.h: xml_y.tab.cpp
+	@test -f xml_y.tab.h
+```
+
+Für `src/jsil/Makefile`:
+
+```make
+jsil_y.tab.cpp: parser.y
+	$(YACC) $(YFLAGS) $$flags -pyyjsil -d --defines=jsil_y.tab.h parser.y -o $@
+
+jsil_y.tab.h: jsil_y.tab.cpp
+	@test -f jsil_y.tab.h
+```
+
+Für `src/json/Makefile`:
+
+```make
+json_y.tab.cpp: parser.y
+	$(YACC) $(YFLAGS) $$flags -pyyjson -d --defines=json_y.tab.h parser.y -o $@
+
+json_y.tab.h: json_y.tab.cpp
+	@test -f json_y.tab.h
+```
+
+### 6. CBMC bauen
+
+```bash
+cd ~/Studium/Seminar/cbmc/src
+make -j2
+```
+
+### 7. `goto-cc` und `goto-instrument` testen
+
+```bash
+./src/goto-cc/goto-cc --help
+./src/goto-instrument/goto-instrument --help
+```
+
+### 8. Testskript kompilieren
+
+```bash
+~/Studium/Seminar/cbmc/src/goto-cc/goto-cc my_deadlock_test.c -o my_deadlock_test.o
+```
+
+### 9. Deadlock-Analyse starten
+
+```bash
+~/Studium/Seminar/cbmc/src/goto-instrument/goto-instrument my_deadlock_test.o --show-deadlocks
+```
