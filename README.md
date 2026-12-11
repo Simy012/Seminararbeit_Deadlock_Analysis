@@ -12,32 +12,6 @@ Das Tool arbeitet **statisch**: Es muss keine konkrete Thread-Ausführung stattf
 
 Ein Deadlock beschreibt einen Zustand, in dem mehrere Threads aufgrund gegenseitiger Abhängigkeiten von Ressourcen in einem unauflösbaren Wartezustand verharren, wodurch die Fortsetzung ihrer Ausführung verhindert wird.
 
-**Beispiel 1:**
-
-<br>
-<img src="images/Example_deadlock_simple.png" width="400"/>
-
-<br>
-<br>
-<br>
-
-**Situation vor dem Deadlock:**
-
-<br>
-<img src="images/Example_deadlock_vermeidbar.png" width="400"/>
-
-<br>
-<br>
-<br>
-
-**Zirkuläre Situation:**
-
-<br>
-<img src="images/Example_deadlock_circular.png" width="400"/>
-
-<br>
-<br>
-
 # Beispiel 1: Echter Deadlock durch vertauschte Lock-Reihenfolge
 
 **Kernaussage:** Zwei Threads erwerben dieselben Mutexes in unterschiedlicher Reihenfolge. Dadurch entsteht der Zyklus `mutex1 → mutex2 → mutex1`.
@@ -118,8 +92,10 @@ mutex1 ──────▶ mutex2
 Zyklus: mutex1 → mutex2 → mutex1
 ```
 
-**Erwartetes Ergebnis:** Der Lock Graph enthält einen Zyklus. Die beiden Lock-Operationen können gleichzeitig erreichbar sein; es gibt keinen gemeinsamen Schutz-Lock und keine Join-Reihenfolge, die sie ausschließt. Der Zyklus bleibt daher ein potenzieller Deadlock.
+**Ergebnis:** Der Lock Graph enthält einen Zyklus. Die beiden Lock-Operationen können gleichzeitig erreichbar sein; es gibt keinen gemeinsamen Schutz-Lock und keine Join-Reihenfolge, die sie ausschließt. Der Zyklus bleibt daher ein potenzieller Deadlock.
 
+**Tool-Ausgabe:**
+<img src="images/example_1_output.png" width="400"/>
 
 ---
 
@@ -284,7 +260,7 @@ Anschließend prüft die Non-Concurrency Analysis, ob die Lock-Operationen der Z
 ---
 
 
-# Beispiel 2: Join-vermittelter Deadlock – Grenze des Mutex-Lock-Graphs
+# Beispiel 2: False Negative - Join-vermittelter Deadlock – Grenze des Mutex-Lock-Graphs
 
 **Kernaussage:** Ein Thread wartet in `pthread_join`, während der gejointe Thread auf ein Mutex wartet, das von einem weiteren Thread gehalten wird. Dieser weitere Thread wartet seinerseits auf ein Mutex des Main-Threads.
 
@@ -375,6 +351,11 @@ Main wartet auf Thread 2 (pthread_join)
 
 Es entsteht somit kein Mutex-Zyklus `l1 → l2 → l1`, obwohl die gezeigte Ausführung blockiert.
 
+Ursache: Der Lockset wird immer nur lokal pro Thread erstellt und erkennt deshalb die verbindung nicht.
+
+**Tool-Ausgabe:**
+<img src="images/example_2_output.png" width="400"/>
+
 ---
 
 # Beispiel 3: False Positive – ein Lock-Graph-Zyklus ohne realen Deadlock
@@ -445,6 +426,13 @@ Zyklus: l2 → l3 → l2
 - **`main` erhält `l1` zuerst:** Worker 1 bleibt an `l1` stehen. Worker 2 wird gestartet und durch `pthread_join(tid2, ...)` beendet, bevor `main` `l1` freigibt. Erst danach kann Worker 1 weiterlaufen.
 
 Die beiden widersprüchlichen Lock-Reihenfolgen können somit nicht gleichzeitig wirksam werden. Der Zyklus im zusammengeführten Lock Graph ist in diesem Programm ein **False Positive**.
+
+**Tool-Ausgabe:**
+<img src="images/example_3_output.png" width="400"/>
+
+
+# Fazit
+
 
 ---
 
