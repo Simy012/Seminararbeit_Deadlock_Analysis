@@ -405,6 +405,56 @@ int main(void) {
 }
 ```
 
+## Mögliche Ausführung:
+```text
+Zeit ↓
+
+Main-Thread              Thread 1 (l1_l2_l3)       Thread 2 (l3_l2)
+     |                            |                       |
+     |                            |                       |
+     |--- Create Thread 1 ------->|                       |
+     |                            |                       |
+     |--- sperrt l1               |                       |
+     |                            |                       |
+     |                            |--- fordert l1 an     |
+     |                            |    (wartet)           |
+     |                            |                       |
+     |--- Create Thread 2 ------------------------------->|
+     |                            |                       |
+     |                            |                       |--- sperrt l3
+     |                            |                       |
+     |--- pthread_join(tid2)      |                       |
+     |    (wartet)                |                       |
+     |                            |                       |--- sperrt l2
+     |                            |                       |
+     |                            |                       |--- entsperrt l2
+     |                            |                       |
+     |                            |                       |--- entsperrt l3
+     |                            |                       |
+     |                            |                       |--- beendet sich
+     |                            |                       |
+     |<---------------------------------------------------|
+     |    join beendet            |                       |
+     |                            |                       |
+     |--- entsperrt l1            |                       |
+     |                            |                       |
+     |                            |--- sperrt l1          |
+     |                            |                       |
+     |                            |--- sperrt l2          |
+     |                            |                       |
+     |                            |--- sperrt l3          |
+     |                            |                       |
+     |                            |--- entsperrt l3       |
+     |                            |                       |
+     |                            |--- entsperrt l2       |
+     |                            |                       |
+     |                            |--- entsperrt l1       |
+     |<---------------------------|                       |
+     |--- pthread_join(tid1)      |                       |
+     |                            |                       |
+     |--- beendet sich            |                       |
+```
+
 ## Sicht des Lock Graphs
 
 - `thread_l1_l2_l3`: Beim Anfordern von `l3` werden `l1` und `l2` gehalten. Daraus entstehen unter anderem `l2 → l3`.
@@ -432,7 +482,7 @@ Die beiden widersprüchlichen Lock-Reihenfolgen können somit nicht gleichzeitig
 
 
 # Fazit
-
+- In der Projektarbeit wird von Soundfull gesprochen, obwohl es false Positives gibt.
 
 ---
 
