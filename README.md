@@ -8,15 +8,20 @@ Das Tool arbeitet **statisch**: Es muss keine konkrete Thread-Ausführung stattf
 
 ---
 
-# Was ist ein Deadlock?
+# 1. Motivation - Was ist ein Deadlock?
 
-Ein Deadlock beschreibt einen Zustand, in dem mehrere Threads aufgrund gegenseitiger Abhängigkeiten von Ressourcen in einem unauflösbaren Wartezustand verharren, wodurch die Fortsetzung ihrer Ausführung verhindert wird.
+Ein **Deadlock** beschreibt einen Zustand, in dem mehrere Threads aufgrund gegenseitiger Abhängigkeiten von Ressourcen in einem unauflösbaren Wartezustand verharren, wodurch die Fortsetzung ihrer Ausführung verhindert wird.
 
-# Beispiel 1: Echter Deadlock durch vertauschte Lock-Reihenfolge
+- **Warum statisch?**
+  - Ein Deadlock tritt nur bei einem bestimmten Thread-Schedule auf.
+  - Auch 100 % Zeilenabdeckung im Test findet ihn nicht zuverlässig.
+  - Eine statische Analyse betrachtet **alle** Schedules auf einmal, ohne das Programm auszuführen.
 
-**Kernaussage:** Zwei Threads erwerben dieselben Mutexes in unterschiedlicher Reihenfolge. Dadurch entsteht der Zyklus `mutex1 → mutex2 → mutex1`.
 
-## Code
+# Beispiel 1: Vertauschte Lock-Reihenfolge
+
+**Kernaussage:** Zwei Threads erwerben dieselben Mutexes in unterschiedlicher Reihenfolge.
+
 
 ```c
 #include <pthread.h>
@@ -26,9 +31,8 @@ pthread_mutex_t mutex2 = PTHREAD_MUTEX_INITIALIZER;
 
 static void *thread1(void *arg)
 {
-    pthread_mutex_lock(&mutex1);
-    pthread_mutex_lock(&mutex2);
-
+    pthread_mutex_lock(&mutex1);        // hält: {}
+    pthread_mutex_lock(&mutex2);        // hält{mutex1} => Kante mutex1 -> mutex2
     pthread_mutex_unlock(&mutex2);
     pthread_mutex_unlock(&mutex1);
     return NULL;
@@ -37,60 +41,52 @@ static void *thread1(void *arg)
 int main(void)
 {
     pthread_t tid;
-
     pthread_create(&tid, NULL, thread1, NULL);
 
-    pthread_mutex_lock(&mutex2);
-    pthread_mutex_lock(&mutex1);
-
+pthread_mutex_lock(&mutex2);            // hält: {}
+    pthread_mutex_lock(&mutex1);        // hält{mutex2} => Kante mutex2 -> mutex1
     pthread_mutex_unlock(&mutex1);
     pthread_mutex_unlock(&mutex2);
-
+    
     pthread_join(tid, NULL);
     return 0;
 }
 ```
 
-## Eine mögliche Deadlock-Ausführung
+### Deadlock-Ausführung:
 
 ```text
-Zeit ↓
 
 Main-Thread                 Thread 1
     |                           |
-    |                           |
     |--- Create Thread 1 ------>|
-    |                           |
-    |--- sperrt mutex2          |
-    |                           |
-    |                           |--- sperrt mutex1
-    |                           |
+    |--- lock(mutex2)           |
+    |                           |--- lock(mutex1)
     |--- fordert mutex1 an      |
     |    (wartet)               |
-    |                           |
     |                           |--- fordert mutex2 an
     |                           |    (wartet)
     |                           |
-    X                           X
-       DEADLOCK!
+    X         DEADLOCK          X
 ```
 
 Beide Threads warten auf ein Mutex, das der jeweils andere hält. Diese Ausführung kommt nicht mehr voran.
 
 ## Sicht der Analyse
 
-| Thread | Gehaltenes Mutex | Neu angefordert | Graphkante |
-|---|---|---|---|
-| Thread 1 | `mutex1` | `mutex2` | `mutex1 → mutex2` |
-| Main | `mutex2` | `mutex1` | `mutex2 → mutex1` |
+
 
 ```text
 mutex1 ──────▶ mutex2
    ▲              │
    └──────────────┘
 
-Zyklus: mutex1 → mutex2 → mutex1
+Zyklus -> Daedlock-Kandidat
 ```
+
+- Knoten = Lock-Objekte
+- Kante `a → b` bedeutet: Ein Thread **fordert `b` an, während er `a` (möglicherweise) hält**
+- **Zyklus** im Graphen → potenzieller Deadlock
 
 **Ergebnis:** Der Lock Graph enthält einen Zyklus. Die beiden Lock-Operationen können gleichzeitig erreichbar sein; es gibt keinen gemeinsamen Schutz-Lock und keine Join-Reihenfolge, die sie ausschließt. Der Zyklus bleibt daher ein potenzieller Deadlock.
 
@@ -99,25 +95,60 @@ Zyklus: mutex1 → mutex2 → mutex1
 
 ---
 
-# Aufbau des Analyse-Tools
-
-Das Paper beschreibt mehrere Analysen, die aufeinander aufbauen. Die Abbildung zeigt den vereinfachten Ablauf:
+# 2. Aufbau des Analyse-Tools
 
 ```mermaid
 flowchart TD
-    A[ C/Pthreads-Programm ] --> B[ Vorverarbeitung und ICFA ]
-    B --> C[ Dependency Analysis ]
-    C --> D[ Pointer Analysis ]
-    D --> E[ May Lockset Analysis ]
-    D --> F[ Must Lockset Analysis ]
-    E --> G[ Lock-Graph-Konstruktion ]
-    F --> H[ Non-Concurrency Analysis ]
-    G --> I[ Cycle Detection ]
-    H -. prüft Zyklus-Kanten .-> I
-    I --> J[ Potenzieller Deadlock oder Zyklus verworfen ]
+    A[C/Pthreads-Programm] --> B[Vorverarbeitung + ICFA]
+    B --> C[Dependency Analysis]
+    C --> D["Pointer Analysis (flow-insensitiv)"]
+    D --> E["May-Lockset (flow-sensitiv)"]
+    D --> F["Must-Lockset (flow-sensitiv)"]
+    E --> G[Lock-Graph-Konstruktion]
+    G --> H[Cycle Detection]
+    F --> I[Non-Concurrency-Check]
+    B -. "Graphsuche create/join" .-> I
+    I -. "on demand pro Zyklus" .-> H
+    H --> R{"Potenzieller Deadlock?"}
 ```
 
-**Merken:** Der Lock Graph erzeugt zunächst Deadlock-Kandidaten. Erst die zusätzliche Prüfung der Ausführbarkeit entscheidet, ob ein Zyklus bestehen bleibt.
+---
+
+## 3. Programmkontrollfluss – das Fundament der Analyse
+
+### 3.1 Warum ist der Kontrollfluss so wichtig?
+
+- Die Frage „Welche Locks hält ein Thread **an dieser Stelle**?“ hängt davon ab, **über welchen Pfad** die Stelle erreicht wird.
+- Der Kontrollfluss wird in der Pipeline **dreimal** benötigt:
+
+| Wofür | Was wird aus dem Kontrollfluss gewonnen? |
+|---|---|
+| **Locksets** (May/Must) | Reihenfolge von `lock`/`unlock` entlang aller Pfade (flow-sensitiv) |
+| **Kontext/Threads** (Places) | Über welche Aufrufe und `pthread_create` wurde eine Stelle erreicht? |
+| **Non-Concurrency** | Liegt ein `pthread_join` auf **allen** Pfaden zwischen `create` und der Lock-Stelle? |
+
+### 3.2 Von C zur ICFA
+
+1. **Vorverarbeitung**
+   - Function-Pointer-Aufrufe werden zu einer Fallunterscheidung `if (fp == f1) f1(); else if …`
+   - Funktionen mit mehreren `return` werden auf **einen** Exit umgebaut
+   - Ergebnis: ein **statischer**, vollständig bekannter Graph
+2. **ICFA** (*Interprocedural Control Flow Automaton*)
+   - Knoten = Programmpositionen, **Kanten = Operationen** (`lock(m)`, `x = 3`, `[a ≠ 0]`)
+   - Zusätzliche Kanten zwischen Funktionen: `func_entry`, `func_exit`, `thread_entry`, `thread_exit`, `thread_join`
+   - `lock`, `unlock`, `create`, `join` sind **primitive Operationen**; glibc wird nicht analysiert
+
+<img src="images/ICFA_example.png" width="650"/>
+
+*Abb.: ICFA aus dem Paper (Fig. 6). Gestrichelte Linien sind Funktions- und Thread-Übergänge.*
+
+
+
+
+
+
+
+
 
 ---
 
