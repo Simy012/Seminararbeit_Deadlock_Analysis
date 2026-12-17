@@ -43,7 +43,7 @@ int main(void)
     pthread_t tid;
     pthread_create(&tid, NULL, thread1, NULL);
 
-pthread_mutex_lock(&mutex2);            // hält: {}
+    pthread_mutex_lock(&mutex2);        // hält: {}
     pthread_mutex_lock(&mutex1);        // hält{mutex2} => Kante mutex2 -> mutex1
     pthread_mutex_unlock(&mutex1);
     pthread_mutex_unlock(&mutex2);
@@ -292,7 +292,7 @@ int main(void)
     pthread_t tid;
     pthread_create(&tid, NULL, thread1, NULL);
 
-pthread_mutex_lock(&mutex2);            // hält: {}
+    pthread_mutex_lock(&mutex2);        // hält: {}
     pthread_mutex_lock(&mutex1);        // hält{mutex2} => Kante mutex2 -> mutex1
     pthread_mutex_unlock(&mutex1);
     pthread_mutex_unlock(&mutex2);
