@@ -114,17 +114,6 @@ flowchart TD
     I -. "on demand pro Zyklus" .-> H
     H --> R{"Potenzieller Deadlock?"}
 ```
-<details>
-<summary>🎤 Sprechtext</summary>
-
-- **Vorverarbeitung und ICFA:** 
-- **Dependency Analysis:** Eine billige Vorfilterung auf Ebene von Variablennamen. Sie bestimmt, welche Zuweisungen die Lock-Ausdrücke überhaupt beeinflussen können. Im Paper spart sie bei der Pointer-Analyse im Mittel 60 % Laufzeit.
-- **Pointer-Analyse:** In diesem Beispiel trivial (`&mutex1`). In realem Code ist sie der Flaschenhals: Laut Paper entfallen **93 % der Laufzeit** auf sie.
-- **Live-Demo:** Ausgabe zeigen und „cycles 1, checks 1, deadlocks 1“ vorlesen.
-- Optional, wenn Zeit bleibt: [Demo 1b](demo_varianten/example_1b_join_vorher.c) ausführen. Nur der `join` wurde verschoben, und schon ist es „deadlocks 0“. Das ist der Kontrollfluss-Effekt live.
-- Bonus-Option: `--show-may-lock-sets` / `--show-must-lock-sets` zeigen die Locksets pro Programmstelle.
-
-</details>
 
 ---
 
@@ -161,6 +150,10 @@ flowchart TD
 ### 4.3 Dependency Analysis – irrelevanten Code wegfiltern
 
 - **Ziel:** die teure Pointer-Analyse nur auf Code anwenden, der für Locks überhaupt eine Rolle spielt
+
+<details>
+<summary><b>Beispiel</b></summary>
+
 - **Startausdrücke:** Argumente von `lock`/`unlock` sowie die Thread-ID bei `create`/`join`
 - **Prinzip:** Zwei Anweisungen hängen zusammen, wenn sie einen **gemeinsamen Variablennamen** haben. Das wird transitiv fortgesetzt, bis sich nichts mehr ändert (Fixpunkt).
 - **Funktionen:** Eine Funktion ohne relevante Zuweisung, auch nicht in ihren Aufrufen, wird für die Pointer-Analyse komplett übersprungen
@@ -187,17 +180,6 @@ void *worker(void *arg) {
 ```text
 Relevante Namen:  {p}  →  {p, q}  →  {p, q, a}  → stabil
 ```
-
-<details>
-<summary>🎤 Sprechtext</summary>
-
-- Die Pointer-Analyse ist der teuerste Schritt. Die Dependency Analysis ist ein **billiger Vorfilter**, der ihr Arbeit abnimmt.
-- Gearbeitet wird nur mit Variablennamen und nicht mit Speicheradressen. Sonst bräuchte man bereits eine Pointer-Analyse, also genau das, was man beschleunigen will.
-- **Warum ist das sound?** Damit zwei Ausdrücke auf denselben Speicher zugreifen können, muss die Adresse über eine Kette von Zuweisungen weitergereicht worden sein, z. B. `q = &x; p = q;`. Benachbarte Glieder dieser Kette teilen immer einen Namen. Über gemeinsame Namen findet man also jede mögliche Abhängigkeit, eventuell auch ein paar zu viel.
-- Bedingungen wie `if (...)` werden bewusst ignoriert, denn die Pointer-Analyse ist ohnehin flow-insensitiv.
-- **Zahlen aus dem Paper:** Im Mittel bleiben nur 40 % der Zuweisungen und 63 % der Funktionen relevant. Die Pointer-Analyse wird dadurch im Schnitt um 60 % schneller und braucht 27 % weniger Speicher.
-- In unseren Beispielen ist der Effekt klein: Dort steht direkt `&mutex1`. Relevant ist nur die Thread-ID `tid`, weil sie `create` und `join` verbindet.
-
 </details>
 
 ### 4.4 Pointer-Analyse – worauf zeigt ein Lock-Ausdruck?
@@ -209,6 +191,9 @@ Relevante Namen:  {p}  →  {p, q}  →  {p, q, a}  → stabil
 - **Flow-insensitiv:** Die Reihenfolge der Anweisungen wird ignoriert, alle Zuweisungen gelten überall
   - Das ist **sound auch bei Nebenläufigkeit**, weil ein anderer Thread einen Pointer jederzeit ändern kann
 - **Kontext- und thread-sensitiv** über Places (siehe 4.6): Lock-Wrapper werden pro Aufrufstelle getrennt betrachtet
+
+<details>
+<summary><b>Beispiel</b></summary>
 
 ```c
 pthread_mutex_t *ptr;
@@ -227,15 +212,6 @@ pthread_mutex_lock(&list->node->mtx);   // Heap-Struktur → kann zu vs = ⋆ we
 | `&mutex1` | `{mutex1}` | präzise, genau eine Kante |
 | `ptr` (zwei Zuweisungen) | `{m1, m2}` | Kanten zu **beiden** Locks |
 | `&list->node->mtx` | ggf. `⋆` | Kanten zu **allen** Locks → viele Zyklen |
-
-<details>
-<summary>🎤 Sprechtext</summary>
-
-- Der Lock-Graph spricht über **Lock-Objekte**, im Code stehen aber **Ausdrücke**. Die Pointer-Analyse übersetzt das eine in das andere.
-- **Warum flow-insensitiv?** Eine flow-sensitive Pointer-Analyse müsste bei mehreren Threads alle Interleavings berücksichtigen, weil ein anderer Thread `p` zwischendurch umbiegen kann. Flow-insensitiv heißt „jede Zuweisung kann jederzeit gewirkt haben“. Das deckt alle Interleavings automatisch ab.
-- Der Preis ist Präzision: Im Beispiel zeigt `p` scheinbar immer auf beide Mutexes. Daraus kann ein **Fehlalarm** entstehen → [Demo 4](demo_varianten/example_4_pointer_fp.c) mit 91 Zyklen.
-- **Zahlen aus dem Paper:** Die Pointer-Analyse braucht **93 % der Gesamtlaufzeit** und ist die **Hauptursache für Fehlalarme**, vor allem bei Locks in dynamischen Datenstrukturen (`⋆`).
-- Implementierungsdetail: Im Branch ist die Pointer-Analyse per Default flow-sensitiv. Die Variante aus dem Paper wird mit `--flow-insensitive-value-set-analysis` aktiviert.
 
 </details>
 
@@ -261,16 +237,6 @@ flowchart TD
 - Schleifen: Die Fixpunkt-Iteration (Worklist) terminiert, weil der Verband endlich und die Transferfunktion monoton ist.
 - **Lock-Graph:** Für jedes `lock` an Place `p` entsteht eine Kante von jedem Lock aus dem May-Lockset zu jedem Lock aus `vs(p, a)`.
 
-<details>
-<summary>🎤 Sprechtext</summary>
-
-- **May und Must am Merge-Punkt:** Das ist die zentrale Designentscheidung. Für das **Finden** von Kanten nehmen wir die großzügige Variante, damit nichts übersehen wird. Für das **Verwerfen** nehmen wir die strenge Variante, damit nichts fälschlich verworfen wird. Beide Richtungen sind sound.
-  - Das Paper nennt das Tool Jade, das an dieser Stelle May statt Must verwendet und dadurch unsound wird.
-- **Warum funktioniert flow-sensitiv ohne Interleavings?** Das Lockset eines Threads ändert **nur dieser Thread selbst**. Darum genügt es, jeden Thread einzeln entlang seines Kontrollflusses zu analysieren, ohne alle Verschränkungen aufzuzählen. Das macht die Analyse skalierbar.
-- Im Gegensatz dazu ist die Pointer-Analyse flow-**in**sensitiv: Pointer können **andere** Threads ändern, Locksets nicht.
-
-</details>
-
 ### 4.6 Places: Kontext- und Thread-Sensitivität
 
 - **Place** = Tupel aus Aufruf- und Create-Stellen und der aktuellen Position, z. B. `(create@main, lock(mutex2)@thread1)`
@@ -278,13 +244,6 @@ flowchart TD
 - Aus dem Place ergibt sich der **abstrakte Thread**: das Präfix bis zur letzten `create`-Stelle
 - `thread_entry` setzt das Lockset auf `{}`: **Jeder Thread startet ohne Locks.**
 
-<details>
-<summary>🎤 Sprechtext</summary>
-
-- In C gibt es viele Lock-Wrapper. Ohne Kontextsensitivität würden alle Aufrufe von `vlc_mutex_lock(p)` zusammengeworfen, `p` könnte dann auf jedes Mutex zeigen, und es entstünde eine Flut von Fehlalarmen.
-- Places sind kein eigener Pipeline-Schritt, sondern das **Framework**, auf dem Pointer-, Lockset- und Lock-Graph-Analyse laufen.
-
-</details>
 
 ### 4.7 Non-Concurrency-Check (Create/Join + Common Locks)
 
@@ -293,7 +252,9 @@ flowchart TD
 - **Create/Join** über eine Graphsuche auf der ICFA:
   - `has_path(create, p₂)`: Gibt es einen Weg vom `create` zur Lock-Stelle?
   - `on_all_paths(create, join, p₂)`: Liegt der passende `join` auf **allen** Wegen dorthin? (Dominatoren)
-  - `in_loop(create)`: Wird der Thread in einer Schleife mehrfach erzeugt?
+
+<details>
+<summary><b>Beispiel</b></summary>
 
 ```mermaid
 flowchart LR
@@ -305,20 +266,11 @@ flowchart LR
 - In Beispiel 1 liegt `join` **hinter** den Locks → kein Ausschluss → Zyklus bleibt bestehen
 - Wenn `join` **vor** den Locks steht, dominiert er die Lock-Stelle → Zyklus wird verworfen
 
-<details>
-<summary>🎤 Sprechtext</summary>
-
-- **Non-Concurrency:** Dieser Check ist reine Kontrollflussanalyse. Ob der Join auf allen Pfaden liegt, ist eine Dominator-Frage, wie man sie aus dem Compilerbau kennt.
-- Die Analyse ist **pfad-insensitiv**: Sie wertet keine Bedingungen aus. Ein `if (x) join` zählt deshalb nicht als sicherer Join. Das ist eine Quelle für False Positives ([Demo 1c](demo_varianten/example_1c_join_korreliert.c)).
-- Überleitung: Damit sind alle Phasen besprochen. Jetzt gehen wir Beispiel 1 einmal komplett durch die Pipeline.
-
 </details>
 
 ---
 
 ## 5. Beispiel 1 komplett durch die Pipeline
-
-#### Code:
 
 ```c
 #include <pthread.h>
@@ -406,22 +358,14 @@ goto-instrument example_1.o --show-deadlocks
   - Deadlock = Zyklus aus **Mutexes** (Lock Allocation Graph aus Threads und Locks)
   - Vorausgesetzt wird, dass Pointer- und Non-Concurrency-Analyse korrekt sind
 
-<details>
-<summary>🎤 Sprechtext</summary>
-
-- Ein häufiges Missverständnis lautet: „sound heißt keine Fehlalarme“. Es ist umgekehrt. Sound heißt, dass **nichts übersehen** wird.
-- Ein sound Tool, das nichts meldet, ist ein **Beweis** für Deadlock-Freiheit. Das ist der eigentliche Wert der Analyse.
-- Die beiden folgenden Beispiele zeigen jeweils eine Grenze: einmal **außerhalb** des Modells (FN) und einmal den **Preis** der Überapproximation (FP).
-
-</details>
-
-
-
 
 ---
 
 
 ## 7. Beispiel 2: False Negative - Join-vermittelter Deadlock
+
+<details>
+<summary></summary>
 
 **Kernaussage:** Main wartet per `pthread_join` und hält dabei ein Mutex. Diese Wartebeziehung kennt der Lock-Graph nicht.
 
@@ -506,21 +450,14 @@ Main wartet auf Thread 2 (pthread_join)
 
 - `Number of cycles: 0` → **kein Kandidat, keine Meldung**, obwohl ein Deadlock existiert
 
-
-<details>
-<summary>🎤 Sprechtext</summary>
-
-- Der Zyklus läuft **über einen Thread** und nicht nur über Locks. Main wartet auf Thread 2 und nicht auf ein Mutex.
-- Der Lock-Graph kennt nur die Kante „Lock → Lock“. Die Kante „Lock → Thread → Lock“ fehlt.
-- **Ist die Analyse damit unsound?** Nicht im Sinne des Papers. Der Soundness-Beweis bezieht sich auf Zyklen im Lock Allocation Graph aus **Threads und Mutexes**. Ein `join` ist dort keine Ressource. Das Beispiel liegt also **außerhalb des Modells**.
-- Für die Praxis gilt trotzdem: „Kein Deadlock gemeldet“ heißt nur „kein **Mutex**-Deadlock“. Condition Variables, Joins und Endlosschleifen sind nicht abgedeckt. Das Paper nennt sie selbst als Future Work.
-- Abhilfe wäre, `join` als Pseudo-Lock auf den Thread zu modellieren: Der Thread hält „sich selbst“ bis zum Ende, und `join` fordert ihn an. → [Details](docs/False_Positives_und_Negatives.md#fn-beispiel-2)
-
 </details>
 
 ---
 
 ## 8. Beispiel 3: False Positive – ein Lock-Graph-Zyklus ohne realen Deadlock
+
+<details>
+<summary></summary>
 
 **Kernaussage:** Der Lock-Graph enthält einen Zyklus, aber `main` verhindert mit `m1` als Schutzlock, dass die beiden Worker gleichzeitig in ihren kritischen Abschnitten sind.
 
@@ -615,43 +552,14 @@ Main-Thread              Thread 1 (m1_m2_m3)       Thread 2 (m3_m2)
 
 - `cycles: 1`, `non-concurrency checks: 1`, `potential deadlocks 1` → **False Positive**
 
-<details>
-<summary>🎤 Sprechtext</summary>
-
-- Das Common-Lock-Kriterium (Gate-Lock nach Havelund) funktioniert nur, wenn **beide** Threads das Gate **selbst** halten.
-- In diesem Beispiel hält `main` das Gate **stellvertretend** für Thread 2. Das ist eine Happens-Before-Beziehung über drei Threads, und die thread-lokalen Locksets sehen sie nicht.
-- Der Create/Join-Check sucht nur nach `join` auf Kontrollflusspfaden. Die Ordnung „Thread 1 muss auf `m1` warten“ ist aber eine **Synchronisations**ordnung und keine Kontrollflussordnung.
-- Weitere Ursachen für FPs ([Details](docs/False_Positives_und_Negatives.md)):
-  - **Pointer-Ungenauigkeit:** Locks in Listen oder auf dem Heap werden zu `⋆` („irgendein Lock“). Laut Paper ist das die **Hauptursache** in der Praxis (105 von 715 Debian-Programmen mit Fehlalarm).
-    - [Demo 4](demo_varianten/example_4_pointer_fp.c): Ein Pointer `p` für zwei Locks. Mit flow-insensitiver Pointer-Analyse entstehen **91 Zyklen** und 1 Fehlalarm, mit flow-sensitiver 0.
-  - **Pfad-Insensitivität:** Korrelierte `if`-Bedingungen werden nicht erkannt.
-  - **Unlock bei mehrdeutigem Pointer:** Das Lockset wird nicht verkleinert.
-
 </details>
 
 
 ## 9. Fazit
 
-**Gemeinsame Ursache von FP und FN: die thread-lokale Sicht**
-
-| | Thread-lokales Lockset / Kontrollfluss … | Folge |
-|---|---|---|
-| **Stärke** | Kein Aufzählen von Interleavings nötig | skaliert (bis ~40 KLOC) |
-| **FN** (Bsp. 2) | Wartebeziehungen **zwischen** Threads (`join`) werden nicht modelliert | Deadlock außerhalb des Modells |
-| **FP** (Bsp. 3) | Schutz durch ein Lock, das ein **anderer** Thread hält, wird nicht erkannt | Zyklus wird nicht verworfen |
-
-**Einordnung der Ergebnisse (Paper, 715 Debian-Programme, 7,1 MLOC)**
-
-- 262 Programme (2,6 MLOC) **bewiesen deadlockfrei** · 105 mit (vermutlich falschen) Alarmen · ≈ 49 % Timeout/Out-of-Memory (Limit: 30 min, 24 GB)
-- Alle 8 künstlich eingebauten Deadlocks gefunden
-
-**Bewertung**
-
-- ✔ Erster **sound** statischer Deadlock-Analysator für realen C/Pthreads-Code
-- ✔ Durch den Kontrollfluss-basierten Non-Concurrency-Check bleiben FPs trotz Soundness beherrschbar
-- ✘ „Sound“ heißt hier nur: **keine übersehenen Mutex-Zyklen.** Join, Condition Variables und Schleifen sind nicht abgedeckt.
-- ✘ Die Pointer-Analyse ist Flaschenhals (93 % der Laufzeit) und zugleich Hauptquelle von FPs
-- ✘ **Lesson Learned:** Der Branch wird nicht weiterentwickelt (letzter Commit: Juli 2016, nie in `develop` gemergt). Für den Build waren Anpassungen an Bison 3.8 nötig.
+- **Kernidee:** Deadlock-Suche wird zur **Zyklensuche im Lock-Graphen**. Da Locksets thread-lokal sind, müssen keine Interleavings aufgezählt werden. Dadurch skaliert die Analyse.
+- **Ergebnis im Paper:** Von 715 Debian-Programmen wurden 262 als deadlockfrei bewiesen, und alle 8 eingebauten Deadlocks wurden gefunden. Rund die Hälfte der Programme lief jedoch in Timeout oder Out-of-Memory.
+- **Grenzen:** „Sound“ gilt nur für Mutex-Zyklen, Wartebeziehungen über `join` fehlen (FN, Bsp. 2). Schutz durch ein Lock, das ein *anderer* Thread hält, wird nicht erkannt (FP, Bsp. 3). Die Pointer-Analyse ist Flaschenhals und Hauptquelle von FPs.
 
 ---
 
