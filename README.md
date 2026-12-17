@@ -1,4 +1,4 @@
-# Statische Deadlock-Analyse mit CPROVER
+# Statische Deadlock-Analyse in C
 
 **Grundlage:** Kroening, Poetzl, Schrammel, Wachter – ***Sound Static Deadlock Analysis for C/Pthreads*** (arXiv:1607.06927, 2016)
 
