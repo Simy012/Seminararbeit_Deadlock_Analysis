@@ -93,6 +93,7 @@ Zyklus -> Deadlock-Kandidat
 goto-cc example_1.c -o example_1.o
 goto-instrument example_1.o --show-deadlocks
 ```
+
 <img src="images/example_1_output.png" width="400"/>
 
 ---
@@ -210,7 +211,7 @@ Relevante Namen:  {p}  →  {p, q}  →  {p, q, a}  → stabil
 - **Kontext- und thread-sensitiv** über Places (siehe 4.6): Lock-Wrapper werden pro Aufrufstelle getrennt betrachtet
 
 ```c
-pthread_mutex_t *p;
+pthread_mutex_t *ptr;
 
 ptr = &m1;
 pthread_mutex_lock(ptr);    // flow-insensitiv: vs(p, ptr) = {m1, m2}
@@ -302,7 +303,7 @@ flowchart LR
 ```
 
 - In Beispiel 1 liegt `join` **hinter** den Locks → kein Ausschluss → Zyklus bleibt bestehen
-- Wenn `join` **vor** den Locks steht, dominiert er die Lock-Stelle → Zyklus wird verworfen → [Demo 1b](demo_varianten/example_1b_join_vorher.c) (gemessen: `cycles 1`, `potential deadlocks 0`)
+- Wenn `join` **vor** den Locks steht, dominiert er die Lock-Stelle → Zyklus wird verworfen
 
 <details>
 <summary>🎤 Sprechtext</summary>
@@ -427,23 +428,23 @@ goto-instrument example_1.o --show-deadlocks
 ```c
 #include <pthread.h>
 
-pthread_mutex_t l1 = PTHREAD_MUTEX_INITIALIZER;
-pthread_mutex_t l2 = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t m1 = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t m2 = PTHREAD_MUTEX_INITIALIZER;
 
-static void *thread_l1_l2(void *arg)
+static void *thread_m1_m2(void *arg)
 {
-    pthread_mutex_lock(&l1);
-    pthread_mutex_lock(&l2);
+    pthread_mutex_lock(&m1);
+    pthread_mutex_lock(&m2);
 
-    pthread_mutex_unlock(&l2);
-    pthread_mutex_unlock(&l1);
+    pthread_mutex_unlock(&m2);
+    pthread_mutex_unlock(&m1);
     return NULL;
 }
 
-static void *thread_l1(void *arg)
+static void *thread_m1(void *arg)
 {
-    pthread_mutex_lock(&l1);
-    pthread_mutex_unlock(&l1);
+    pthread_mutex_lock(&m1);
+    pthread_mutex_unlock(&m1);
     return NULL;
 }
 
@@ -451,13 +452,13 @@ int main(void)
 {
     pthread_t tid1, tid2;
 
-    pthread_create(&tid1, NULL, thread_l1_l2, NULL);
-    pthread_mutex_lock(&l2);
-    pthread_create(&tid2, NULL, thread_l1, NULL);
+    pthread_create(&tid1, NULL, thread_m1_m2, NULL);
+    pthread_mutex_lock(&m2);
+    pthread_create(&tid2, NULL, thread_m1, NULL);
 
     pthread_join(tid2, NULL);
 
-    pthread_mutex_unlock(&l2);
+    pthread_mutex_unlock(&m2);
     pthread_join(tid1, NULL);
     return 0;
 }
@@ -466,17 +467,17 @@ int main(void)
 #### Deadlock-Ausführung
 
 ```text
-Main-Thread          Thread 1 (l1_l2)       Thread 2 (l1)
+Main-Thread          Thread 1 (m1_m2)       Thread 2 (m1)
     |                       |                     |
     |--- Create Thread 1 -->|                     |
-    |--- sperrt l2          |                     |
-    |                       |--- sperrt l1        |
+    |--- lock(m2)           |                     |
+    |                       |--- lock(m1)         |
     |--- Create Thread 2 ------------------------>|
-    |                       |                     |--- fordert l1 an
+    |                       |                     |--- fordert m1 an
     |                       |                     |    (wartet)
     |--- pthread_join(tid2) |                     |
     |    (wartet)           |                     |
-    |                       |--- fordert l2 an    |
+    |                       |--- fordert m2 an    |
     |                       |    (wartet)         |
     |                       |                     |
     X                       X                     X
@@ -487,19 +488,20 @@ Main-Thread          Thread 1 (l1_l2)       Thread 2 (l1)
 
 ```text
 Main wartet auf Thread 2 (pthread_join)
-  └─ Thread 2 wartet auf l1
-       └─ Thread 1 hält l1 und wartet auf l2
-            └─ Main hält l2
+  └─ Thread 2 wartet auf m1
+       └─ Thread 1 hält m1 und wartet auf m2
+            └─ Main hält m2
 ```
 
 
 | Wartebeziehung | Im Lock-Graph? | Warum? |
 |---|---|---|
-| Thread 1: hält `l1`, will `l2` | ✔ `l1 → l2` | normale Lock-Kante |
-| Thread 2: will `l1` | ✘ | sein Lockset ist `{}` (Thread startet leer) |
-| Main: hält `l2`, wartet auf **Thread** | ✘ | `join` ist keine Lock-Operation |
+| Thread 1: hält `m1`, will `m2` | ✔ `m1 → m2` | normale Lock-Kante |
+| Thread 2: will `m1` | ✘ | sein Lockset ist `{}` (Thread startet leer) |
+| Main: hält `m2`, wartet auf **Thread** | ✘ | `join` ist keine Lock-Operation |
 
 **Tool-Ausgabe:**
+
 <img src="images/example_2_output.png" width="400"/>
 
 - `Number of cycles: 0` → **kein Kandidat, keine Meldung**, obwohl ein Deadlock existiert
@@ -520,43 +522,43 @@ Main wartet auf Thread 2 (pthread_join)
 
 ## 8. Beispiel 3: False Positive – ein Lock-Graph-Zyklus ohne realen Deadlock
 
-**Kernaussage:** Der Lock-Graph enthält einen Zyklus, aber `main` verhindert mit `l1` als Schutzlock, dass die beiden Worker gleichzeitig in ihren kritischen Abschnitten sind.
+**Kernaussage:** Der Lock-Graph enthält einen Zyklus, aber `main` verhindert mit `m1` als Schutzlock, dass die beiden Worker gleichzeitig in ihren kritischen Abschnitten sind.
 
 ```c
 #include <pthread.h>
-pthread_mutex_t l1 = PTHREAD_MUTEX_INITIALIZER;
-pthread_mutex_t l2 = PTHREAD_MUTEX_INITIALIZER;
-pthread_mutex_t l3 = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t m1 = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t m2 = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t m3 = PTHREAD_MUTEX_INITIALIZER;
 
 
-void* thread_l1_l2_l3(void*) {
-  pthread_mutex_lock(&l1);
-  pthread_mutex_lock(&l2);
-  pthread_mutex_lock(&l3);
-  pthread_mutex_unlock(&l3);
-  pthread_mutex_unlock(&l2);
-  pthread_mutex_unlock(&l1);
+void* thread_m1_m2_m3(void*) {
+  pthread_mutex_lock(&m1);
+  pthread_mutex_lock(&m2);
+  pthread_mutex_lock(&m3);
+  pthread_mutex_unlock(&m3);
+  pthread_mutex_unlock(&m2);
+  pthread_mutex_unlock(&m1);
 return NULL;
 }
 
-void* thread_l3_l2(void*) {
-  pthread_mutex_lock(&l3);
-  pthread_mutex_lock(&l2);
-  pthread_mutex_unlock(&l2);
-  pthread_mutex_unlock(&l3);
+void* thread_m3_m2(void*) {
+  pthread_mutex_lock(&m3);
+  pthread_mutex_lock(&m2);
+  pthread_mutex_unlock(&m2);
+  pthread_mutex_unlock(&m3);
 return NULL;
 }
 
 int main(void) {
   pthread_t tid1, tid2;
 
-  pthread_create(&tid1, NULL, thread_l1_l2_l3, NULL);
-  pthread_mutex_lock(&l1);
-  pthread_create(&tid2, NULL, thread_l3_l2, NULL);
+  pthread_create(&tid1, NULL, thread_m1_m2_m3, NULL);
+  pthread_mutex_lock(&m1);
+  pthread_create(&tid2, NULL, thread_m3_m2, NULL);
 
   pthread_join(tid2, NULL);
 
-  pthread_mutex_unlock(&l1);
+  pthread_mutex_unlock(&m1);
   
   pthread_join(tid1, NULL);
   return 0;
@@ -567,47 +569,48 @@ int main(void) {
 ```text
 Zeit ↓
 
-Main-Thread              Thread 1 (l1_l2_l3)       Thread 2 (l3_l2)
+Main-Thread              Thread 1 (m1_m2_m3)       Thread 2 (m3_m2)
      |                            |                       |
      |--- Create Thread 1 ------->|                       |
-     |--- sperrt l1               |                       |
-     |                            |--- fordert l1 an      |
+     |--- lock(m1)                |                       |
+     |                            |--- fordert m1 an      |
      |                            |    (wartet)           |
      |--- Create Thread 2 ------------------------------->|
-     |                            |                       |--- sperrt l3
+     |                            |                       |--- lock(m3)
      |--- pthread_join(tid2)      |                       |
      |    (wartet)                |                       |
-     |                            |                       |--- sperrt l2
-     |                            |                       |--- entsperrt l2
-     |                            |                       |--- entsperrt l3
+     |                            |                       |--- lock(m2)
+     |                            |                       |--- unlock(m2)
+     |                            |                       |--- unlock(m3)
      |<---------------------------------------------------|
      |    join beendet            |                       |
-     |--- entsperrt l1            |                       |
+     |--- unlock(m1)              |                       |
      |                            |                       |
-     |                            |--- lock(l1)           |
-     |                            |--- sperrt l2          |
-     |                            |--- sperrt l3          |
-     |                            |--- entsperrt l3       |
-     |                            |--- entsperrt l2       |
-     |                            |--- entsperrt l1       |
+     |                            |--- lock(m1)           |
+     |                            |--- lock(m2)           |
+     |                            |--- lock(m3)           |
+     |                            |--- unlock(m3)         |
+     |                            |--- unlock(m2)         |
+     |                            |--- unlock(m1)         |
      |<---------------------------|                       |
      |--- pthread_join(tid1)      |                       |
      |--- beendet sich            |                       |
 ```
 
-**Warum kein echter Deadlock?** Thread 2 existiert nur, solange `main` `l1` hält:
+**Warum kein echter Deadlock?** Thread 2 existiert nur, solange `main` `m1` hält:
 
-- Hat Thread 1 `l1` zuerst bekommen, dann kann `main` `l1` erst sperren, wenn Thread 1 fertig ist. Thread 2 startet also danach.
-- Hat `main` `l1` zuerst bekommen, dann blockiert Thread 1 an `l1`. Thread 2 läuft vollständig durch und wird gejoint. Erst danach gibt `main` `l1` frei.
+- Hat Thread 1 `m1` zuerst bekommen, dann kann `main` `m1` erst sperren, wenn Thread 1 fertig ist. Thread 2 startet also danach.
+- Hat `main` `m1` zuerst bekommen, dann blockiert Thread 1 an `m1`. Thread 2 läuft vollständig durch und wird gejoint. Erst danach gibt `main` `m1` frei.
 
 **Warum meldet die Analyse trotzdem einen Deadlock?** Beide Prüfungen des Non-Concurrency-Checks versagen:
 
 | Kriterium | Ergebnis | Grund |
 |---|---|---|
-| Common Locks | `Must(T1) ∩ Must(T2) = {l1,l2} ∩ {l3} = {}` ✘ | `l1` hält **main**, nicht Thread 2. Thread 2 startet mit leerem Lockset |
+| Common Locks | `Must(T1) ∩ Must(T2) = {m1,m2} ∩ {m3} = {}` ✘ | `m1` hält **main**, nicht Thread 2. Thread 2 startet mit leerem Lockset |
 | Create/Join | Thread 1 wird erst **nach** `create(tid2)` gejoint ✘ | Die Ordnung entsteht durch das **Mutex** und nicht durch den Kontrollfluss |
 
 **Tool-Ausgabe:**
+
 <img src="images/example_3_output.png" width="400"/>
 
 - `cycles: 1`, `non-concurrency checks: 1`, `potential deadlocks 1` → **False Positive**
@@ -617,7 +620,7 @@ Main-Thread              Thread 1 (l1_l2_l3)       Thread 2 (l3_l2)
 
 - Das Common-Lock-Kriterium (Gate-Lock nach Havelund) funktioniert nur, wenn **beide** Threads das Gate **selbst** halten.
 - In diesem Beispiel hält `main` das Gate **stellvertretend** für Thread 2. Das ist eine Happens-Before-Beziehung über drei Threads, und die thread-lokalen Locksets sehen sie nicht.
-- Der Create/Join-Check sucht nur nach `join` auf Kontrollflusspfaden. Die Ordnung „Thread 1 muss auf `l1` warten“ ist aber eine **Synchronisations**ordnung und keine Kontrollflussordnung.
+- Der Create/Join-Check sucht nur nach `join` auf Kontrollflusspfaden. Die Ordnung „Thread 1 muss auf `m1` warten“ ist aber eine **Synchronisations**ordnung und keine Kontrollflussordnung.
 - Weitere Ursachen für FPs ([Details](docs/False_Positives_und_Negatives.md)):
   - **Pointer-Ungenauigkeit:** Locks in Listen oder auf dem Heap werden zu `⋆` („irgendein Lock“). Laut Paper ist das die **Hauptursache** in der Praxis (105 von 715 Debian-Programmen mit Fehlalarm).
     - [Demo 4](demo_varianten/example_4_pointer_fp.c): Ein Pointer `p` für zwei Locks. Mit flow-insensitiver Pointer-Analyse entstehen **91 Zyklen** und 1 Fehlalarm, mit flow-sensitiver 0.
