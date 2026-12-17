@@ -450,6 +450,9 @@ Main wartet auf Thread 2 (pthread_join)
 
 - `Number of cycles: 0` → **kein Kandidat, keine Meldung**, obwohl ein Deadlock existiert
 
+- **Kein Widerspruch zur Soundness:** Das Paper garantiert nur, dass Zyklen gefunden werden, in denen **jedes** Glied das Warten auf einen **Mutex** ist.
+  - Hier wartet Main per `join` auf **Thread 2** und nicht auf einen Mutex. Der Zyklus fällt damit nicht unter diese Definition und liegt **außerhalb des Modells**.
+
 </details>
 
 ---
@@ -504,8 +507,6 @@ int main(void) {
 
 #### Mögliche Ausführung:
 ```text
-Zeit ↓
-
 Main-Thread              Thread 1 (m1_m2_m3)       Thread 2 (m3_m2)
      |                            |                       |
      |--- Create Thread 1 ------->|                       |

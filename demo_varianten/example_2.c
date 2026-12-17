@@ -5,7 +5,6 @@ pthread_mutex_t l2 = PTHREAD_MUTEX_INITIALIZER;
 
 static void *thread_l1_l2(void *arg)
 {
-    (void)arg;
     pthread_mutex_lock(&l1);
     pthread_mutex_lock(&l2);
 
@@ -16,7 +15,6 @@ static void *thread_l1_l2(void *arg)
 
 static void *thread_l1(void *arg)
 {
-    (void)arg;
     pthread_mutex_lock(&l1);
     pthread_mutex_unlock(&l1);
     return NULL;
